@@ -24,7 +24,8 @@ extern int taiReloadConfig(void);
 static char original[VTC_CONFIG_MAX], output[VTC_CONFIG_MAX], verify[VTC_CONFIG_MAX];
 static unsigned char probe[VTC_CONFIG_MAX];
 static uint32_t *fb;
-static char result[96] = "Ready. No changes made.";
+static char result[96] = "Setup v2 ready. No changes made.";
+static char io_detail[64];
 
 static int kind(const char *p) {
     SceIoStat st; int r = sceIoGetstat(p, &st);
@@ -47,17 +48,28 @@ static int read_file(const char *p, void *buf, size_t cap, size_t *n) {
 static int match(const char *p, const void *b, size_t n) {
     size_t m; return read_file(p, verify, sizeof(verify), &m) == 0 && m == n && !memcmp(verify, b, n);
 }
+static int io_error(const char *stage, int rc) {
+    snprintf(io_detail, sizeof(io_detail), "%s: %08X", stage, (unsigned)rc);
+    return -1;
+}
 static int create(const char *p, const void *b, size_t n) {
-    if (kind(p) != 0) return -1;
-    int f = sceIoOpen(p, SCE_O_WRONLY|SCE_O_CREAT, 0600); if (f < 0) return -1;
+    SceIoStat st;
+    int rc = sceIoGetstat(p, &st);
+    if (rc != MISSING) return io_error("create stat", rc);
+    /* Match the existing hardware-tested manager's creation flags/mode. */
+    int f = sceIoOpen(p, SCE_O_WRONLY|SCE_O_CREAT, 0666); if (f < 0) return io_error("create open", f);
     size_t pos = 0;
     while (pos < n) {
         int k = sceIoWrite(f, (const char *)b + pos, n - pos);
-        if (k <= 0 || (size_t)k > n - pos) break;
+        if (k <= 0 || (size_t)k > n - pos) { io_error("create write", k); break; }
         pos += k;
     }
     int s = sceIoSyncByFd(f, 0), c = sceIoClose(f);
-    return pos == n && s >= 0 && c >= 0 && match(p, b, n) ? 0 : -1;
+    if (pos != n) return -1;
+    if (s < 0) return io_error("create sync", s);
+    if (c < 0) return io_error("create close", c);
+    if (!match(p, b, n)) return io_error("create verify", -1);
+    return 0;
 }
 static int move_absent(const char *a, const char *b) {
     return kind(b) == 0 ? sceIoRename(a, b) : -1;
@@ -65,10 +77,11 @@ static int move_absent(const char *a, const char *b) {
 static int alt_ok(void) { int k = kind(ALT); return k == 0 || k == 2; }
 static void report(const char *s) {
     snprintf(result, sizeof(result), "%s", s);
-    int f = sceIoOpen("ux0:data/vitatranslate-offline-setup.log", SCE_O_WRONLY|SCE_O_CREAT|SCE_O_APPEND, 0600);
+    int f = sceIoOpen("ux0:data/vitatranslate-offline-setup.log", SCE_O_WRONLY|SCE_O_CREAT|SCE_O_APPEND, 0666);
     if (f >= 0) { sceIoWrite(f, s, strlen(s)); sceIoWrite(f, "\n", 1); sceIoClose(f); }
 }
 static void apply(int enable) {
+    io_detail[0] = 0;
     size_t n, m, p;
     if (!alt_ok() || kind(CFG) != 1 || kind(TMP) != 0 || kind(OLD) != 0 ||
         read_file(CFG, original, sizeof(original), &n)) { report("Config preflight refused; no config change."); return; }
@@ -82,9 +95,9 @@ static void apply(int enable) {
     }
     if (!change) { report(taiReloadConfig() < 0 ? "Already configured; reload failed." : "Already configured; reload OK."); return; }
     char bak[128]; snprintf(bak, sizeof(bak), CFG ".vtprobe-%016llx.bak", (unsigned long long)sceKernelGetSystemTimeWide());
-    if (create(bak, original, n) || create(TMP, output, m) || !alt_ok() || !match(CFG, original, n)) {
-        report("Backup/staging failed; original config unchanged."); return;
-    }
+    if (create(bak, original, n)) { report("Backup failed; original config unchanged."); return; }
+    if (create(TMP, output, m)) { report("Staging failed; original config unchanged."); return; }
+    if (!alt_ok() || !match(CFG, original, n)) { report("Config changed during staging; no replacement."); return; }
     if (move_absent(CFG, OLD) < 0) { report("Rename old failed; original config preserved."); return; }
     if (move_absent(TMP, CFG) < 0) {
         int ok = move_absent(OLD, CFG) >= 0 && match(CFG, original, n);
@@ -116,6 +129,7 @@ static void draw(void) {
     line(30,225,"CIRCLE: Exit without further changes",0xffffffff);
     line(30,285,"Backup and verify taiHEN config before any change.",0xffb8e6f0);
     line(30,355,result,0xff9defff);
+    line(30,395,io_detail,0xffb8e6f0);
     SceDisplayFrameBuf f={sizeof(f),fb,960,0,960,544};
     sceDisplaySetFrameBuf(&f,SCE_DISPLAY_SETBUF_NEXTFRAME);
     sceDisplayWaitVblankStart();
