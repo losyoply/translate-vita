@@ -24,6 +24,7 @@
 #include "layout.h"
 #include "prefs.h"
 #include "render_guard.h"
+#include "hybrid_state.h"
 #include "ui_labels.h"
 #ifdef PSV_REMOTE
 #include <psp2/kernel/rng.h>
@@ -95,8 +96,13 @@ static uint32_t last_job;
 static uint8_t panel[VTC_PANEL_PAGES*PREF_PAGE_BYTES];
 static uint8_t incoming[VTC_PANEL_PAGES*PREF_PAGE_BYTES];
 static unsigned pages,page;
-static unsigned rendered_w,rendered_h,rendered_font;
-static volatile int ui_state; /* 0 idle, 1 working, 2 result, 3 error, 4 clean capture */
+static unsigned rendered_w,rendered_h;
+/* AI status is independent of the shared subtitle. All hybrid metadata
+ * and bitmap bytes are protected by panel_lock. Lock order: touch -> panel;
+ * never hold either lock over network, SQLite or rendering preparation. */
+static VthState hybrid;
+static unsigned panel_visible_cache;
+static volatile int ui_state; /* AI only: 0 idle, 1 working, 3 error, 4 clean capture */
 static volatile int touch_request,cancel_request,drawn,ui_enabled;
 static volatile uint32_t clean_frames;
 static SceKernelLwMutexWork panel_lock,touch_lock;
@@ -124,13 +130,19 @@ static unsigned gesture_kind;
 static uint64_t gesture_start;
 static VtcLayout gesture_origin;
 
+static int subtitle_visible(void){return __atomic_load_n(&panel_visible_cache,__ATOMIC_ACQUIRE)!=0;}
+/* All callers hold panel_lock. Touch hit tests use a snapshot without
+ * waiting for framebuffer painting on every touch sample. */
+static void subtitle_update(void){__atomic_store_n(&panel_visible_cache,(unsigned)vth_visible(&hybrid),__ATOMIC_RELEASE);}
+static void subtitle_hide(void){if(sceKernelLockLwMutex(&panel_lock,1,0)>=0){vth_hide(&hybrid);subtitle_update();sceKernelUnlockLwMutex(&panel_lock,1);}}
+
 /* Callers hold touch_lock. Capture worker and display use coherent snapshots. */
 static void request_reflow(void){reflow_deadline=(uint64_t)sceKernelGetSystemTimeWide()+VTC_REFLOW_DELAY_US;}
 static void clear_reflow(void){reflow_deadline=0;}
 static int take_reflow(void){
     int due=0;
     if(sceKernelLockLwMutex(&touch_lock,1,0)>=0){
-        if(ui_enabled&&ui_state==2&&vtc_reflow_due((uint64_t)sceKernelGetSystemTimeWide(),reflow_deadline,gesture>=0,menu)){
+        if(ui_enabled&&subtitle_visible()&&vtc_reflow_due((uint64_t)sceKernelGetSystemTimeWide(),reflow_deadline,gesture>=0,menu)){
             clear_reflow();due=1;
         }
         sceKernelUnlockLwMutex(&touch_lock,1);
@@ -150,19 +162,19 @@ static void gesture_move(unsigned id,int x,int y,uint64_t stamp){
         if(dragging)layout=layout_move(gesture_origin,(int)gesture_origin.bx+x-gesture_x,(int)gesture_origin.by+y-gesture_y);
     }
     if(gesture_kind==5 && selecting)draft=layout_box(layout,gesture_x,gesture_y,x,y);
-    if(gesture_kind==6 && ui_state==2) prefs=prefs_move(prefs_origin,(int)prefs_origin.px+x-gesture_x,(int)prefs_origin.py+y-gesture_y);
-    if(gesture_kind==7 && ui_state==2) prefs=prefs_resize(prefs_origin,(int)prefs_origin.pw+x-gesture_x,(int)prefs_origin.ph+y-gesture_y);
+    if(gesture_kind==6 && subtitle_visible()) prefs=prefs_move(prefs_origin,(int)prefs_origin.px+x-gesture_x,(int)prefs_origin.py+y-gesture_y);
+    if(gesture_kind==7 && subtitle_visible()) prefs=prefs_resize(prefs_origin,(int)prefs_origin.pw+x-gesture_x,(int)prefs_origin.ph+y-gesture_y);
 }
 
 static void touch_action(unsigned who){
     if(who==2){
-        if(ui_state==1 || ui_state==4){cancel_request=1;}
-        else if(ui_state==0 || ui_state==2 || ui_state==3){touch_request=1;}
-    }else if(who==8 && ui_state==2){
-        ui_state=0;clear_reflow();
-    }else if(who==3 && ui_state==2){
+        if(ui_state==1 || ui_state==4){if(sceKernelLockLwMutex(&panel_lock,1,0)>=0){cancel_request=1;vth_cancel(&hybrid,hybrid.pending[VTH_AI]);subtitle_update();sceKernelUnlockLwMutex(&panel_lock,1);}}
+        else if(ui_state==0 || ui_state==3){touch_request=1;}
+    }else if(who==8){
+        subtitle_hide();clear_reflow();
+    }else if(who==3){
         if(sceKernelLockLwMutex(&panel_lock,1,0)>=0){
-            if(pages)page=(page+1)%pages;
+            if(vth_visible(&hybrid)&&pages)page=(page+1)%pages;
             sceKernelUnlockLwMutex(&panel_lock,1);
         }
     }
@@ -170,7 +182,7 @@ static void touch_action(unsigned who){
 /* The modal is fixed and uses explicit, generously sized touch targets. */
 static void menu_action(int x,int y){
     if(vtc_inside(x,y,690,36,86,44)){menu=0;return;}
-    if(vtc_inside(x,y,218,92,340,44)){menu=0;selecting=1;draft=layout;ui_state=0;return;}
+    if(vtc_inside(x,y,218,92,340,44)){menu=0;selecting=1;draft=layout;subtitle_hide();return;}
     if(vtc_inside(x,y,570,92,180,44)){layout.x=layout.y=layout.w=layout.h=0;settings_revision++;return;}
     for(unsigned i=0;i<4;i++)if(vtc_inside(x,y,402+i*88,200,82,44)){
         prefs.effort=i;settings_revision++;return;
@@ -226,7 +238,7 @@ static void filter_touch(SceUInt32 port,SceTouchData *data,int n,SceUInt32 capac
                 seen[id]=1;
                 if(!active[id]){
                     /* Vita front panel reports 1920 x 1088 touch coordinates. */
-                    owner[id]=(uint8_t)prefs_owner(layout,prefs,r->x/2,r->y/2,touch_initialized&&drawn,ui_state==2,selecting,menu);
+                    owner[id]=(uint8_t)prefs_owner(layout,prefs,r->x/2,r->y/2,touch_initialized&&drawn,subtitle_visible(),selecting,menu);
                     if(owner[id]>=2)gesture_begin(id,owner[id],r->x/2,r->y/2,d->timeStamp);
                 }
                 active[id]=1;
@@ -357,7 +369,7 @@ static int display_submit(const SceDisplayFrameBuf *f,SceDisplaySetBufSync sync)
                     unsigned bx=v.bx,by=v.by;
                     if(selecting_now && box.w>=4&&box.h>=4&&box.x<960&&box.y<544&&box.w<=960-box.x&&box.h<=544-box.y)
                         border(dstf,box.x,box.y,box.w,box.h,0xff55ff55u);
-                    if(mode==2&&adjusting){
+                    if(adjusting&&subtitle_visible()){
                         /* Update preview geometry at most 30 Hz. Paint only a
                            thin outline on each new frame, so it won't flicker. */
                         if(!outline_active||now<outline_stamp||now-outline_stamp>=VTC_OUTLINE_INTERVAL_US){outline_prefs=pp;outline_stamp=now;outline_active=1;}
@@ -366,8 +378,8 @@ static int display_submit(const SceDisplayFrameBuf *f,SceDisplaySetBufSync sync)
                         rect(dstf,p.px+p.pw-10,p.py+p.ph-10,8,8,0xff55ff55u);
                     }else{
                         outline_active=0;
-                        if(mode==2 && sceKernelTryLockLwMutex(&panel_lock,1)>=0){
-                            if(vtc_panel_safe(pp,rendered_w,rendered_h,page,pages)){
+                        if(sceKernelTryLockLwMutex(&panel_lock,1)>=0){
+                            if(vth_visible(&hybrid)&&vtc_panel_safe(pp,rendered_w,rendered_h,page,pages)){
                                 const uint8_t *p=panel+page*(rendered_w/8)*rendered_h;
                                 uint32_t *base=(uint32_t*)dstf->base;
                                 uint32_t fg=pp.light?0xff222222u:0xfff7f7f7u,bg=pp.light?0xfff5f3eeu:0xff201b16u;
@@ -714,7 +726,10 @@ done:
 }
 /* Fetch only the exact capture's bounded bitmap. The server does the font
    shaping and line wrapping; no untrusted UTF-8 parsing on the Vita. */
-static int poll_result(uint32_t job){
+/* A normal AI response and a geometry reflow are different operations.
+ * Reflow must never make an older AI result win over a newer Hook result. */
+static uint32_t shown_ai_job;
+static int poll_result(uint32_t job,VthTicket ticket,VthReflow reflow){
     VtcPrefs pp;
     if(sceKernelLockLwMutex(&touch_lock,1,0)<0)return -1;
     pp=prefs;
@@ -734,9 +749,11 @@ static int poll_result(uint32_t job){
         else if(reply[0]=='R' && reply[1]>0 && reply[1]<=VTC_PANEL_PAGES &&
             recv_bytes(s,incoming,reply[1]*page_bytes,until)==0){
             if(sceKernelLockLwMutex(&panel_lock,1,0)>=0){
-                pages=reply[1];page=0;rendered_w=pp.pw;rendered_h=pp.ph;rendered_font=pp.font;
-                for(unsigned i=0;i<pages*page_bytes;i++)panel[i]=incoming[i];
-                sceKernelUnlockLwMutex(&panel_lock,1);rc=1;
+                VthBitmap b={pp.pw,pp.ph,pp.font,reply[1],reply[1]*page_bytes};
+                int accepted=reflow.id?vth_reflow(&hybrid,reflow,b,incoming,panel,sizeof(panel)):
+                    (!cancel_request&&running&&vth_publish(&hybrid,ticket,b,incoming,panel,sizeof(panel)));
+                if(accepted){pages=b.pages;page=0;rendered_w=b.w;rendered_h=b.h;shown_ai_job=job;subtitle_update();}
+                sceKernelUnlockLwMutex(&panel_lock,1);rc=accepted?1:-3;
             }
         }
     }
@@ -748,26 +765,34 @@ static void manual_translate(void){
     uint32_t job=(uint32_t)sceKernelGetSystemTimeWide()|0x80000000u;
     if(job==last_job)job++;
     last_job=job;
+    VthTicket ticket={0,VTH_NONE};
+    if(sceKernelLockLwMutex(&panel_lock,1,0)>=0){ticket=vth_ai_manual(&hybrid);if(ticket.id)vth_ai_clean(&hybrid,ticket,1);subtitle_update();sceKernelUnlockLwMutex(&panel_lock,1);}
+    if(!ticket.id){ui_state=3;return;}
     ui_state=4;uint32_t prev=clean_frames;
     for(int i=0;i<100 && running && !cancel_request && clean_frames==prev;i++)sceKernelDelayThread(10000);
-    if(cancel_request || !running){ui_state=0;return;}
-    if(clean_frames==prev){report(40,-1);ui_state=3;return;}
+    int rc=-1;
+    if(cancel_request || !running)goto finish;
+    if(clean_frames==prev){report(40,-1);goto finish;}
     /* Keep button hidden until capture copies a clean submitted frame. */
-    int rc=capture(job);
-    if(rc<0){ui_state=3;return;}
+    rc=capture(job);
+    if(sceKernelLockLwMutex(&panel_lock,1,0)>=0){vth_ai_clean(&hybrid,ticket,0);subtitle_update();sceKernelUnlockLwMutex(&panel_lock,1);}
+    if(rc<0||cancel_request||!running)goto finish;
     ui_state=1;
     /* If ACK was lost, probe the existing job for a bounded recovery window.
        Never upload again. Retry only transient result-fetch failures. */
     uint64_t until=(uint64_t)sceKernelGetSystemTimeWide()+(rc==1?UINT64_C(45000000):UINT64_C(250000000));
     unsigned failures=0;
+    rc=-1;
     while(running && !cancel_request && (uint64_t)sceKernelGetSystemTimeWide()<until){
-        rc=poll_result(job);
-        if(rc==1||rc==-2)break;
+        rc=poll_result(job,ticket,(VthReflow){0});
+        if(rc==1||rc==-2||rc==-3)break;
         if(rc<0){if(++failures>=3)break;}else failures=0;
         for(int i=0;i<10 && running && !cancel_request;i++)sceKernelDelayThread(100000);
     }
+finish:
+    if(sceKernelLockLwMutex(&panel_lock,1,0)>=0){if(cancel_request||!running)vth_cancel(&hybrid,ticket);else if(rc!=1)vth_finish_error(&hybrid,ticket,VTH_FAILED);subtitle_update();sceKernelUnlockLwMutex(&panel_lock,1);}
     if(cancel_request || !running)ui_state=0;
-    else if(rc==1){report(41,0);ui_state=2;}
+    else if(rc==1){report(41,0);ui_state=0;}
     else {report(42,-1);ui_state=3;}
 }
 /* VTP1 + token + stage + signed error + last attempted job; server returns
@@ -816,13 +841,15 @@ static int thread_main(SceSize args,void *argp) {
             {manual_translate();ticks=0;}
         }
         if(take_reflow()){
-            if(poll_result(last_job)!=1)report(49,-1);
+            VthReflow reflow={0};uint32_t job=0;
+            if(sceKernelLockLwMutex(&panel_lock,1,0)>=0){if(hybrid.shown.source==VTH_AI){job=shown_ai_job;reflow=vth_reflow_begin(&hybrid);}sceKernelUnlockLwMutex(&panel_lock,1);}
+            if(reflow.id&&job&&poll_result(job,(VthTicket){0},reflow)!=1)report(49,-1);
         }
         uint64_t now=(uint64_t)sceKernelGetSystemTimeWide();
 #ifdef PSV_DESKTOP
         if(!network_ready){sceKernelDelayThread(100000);continue;}
 #endif
-        if(ui_enabled&&has_title&&(ui_state==0||ui_state==2||ui_state==3)&&!selecting&&now>=next_sync){
+        if(ui_enabled&&has_title&&(ui_state==0||ui_state==3)&&!selecting&&now>=next_sync){
             if(settings_revision!=settings_saved){
                 if(sync_layout(1)==0){loaded=1;report(45,0);}
                 else report(45,-1);
@@ -844,6 +871,7 @@ static int thread_main(SceSize args,void *argp) {
 }
 int module_start(SceSize argc,const void *args) {
     (void)argc;(void)args;running=1;
+    vth_init(&hybrid);
     if(!vtc_fits(free_user(),32*1024))return SCE_KERNEL_START_NO_RESIDENT;
     if(sceKernelCreateLwMutex(&touch_lock,"vtcTouch",0,0,0)<0)return SCE_KERNEL_START_NO_RESIDENT;
     if(sceKernelCreateLwMutex(&panel_lock,"vtcPanel",0,0,0)<0){sceKernelDeleteLwMutex(&touch_lock);return SCE_KERNEL_START_NO_RESIDENT;}
