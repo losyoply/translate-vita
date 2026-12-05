@@ -8,12 +8,17 @@
 #include "text_limits.h"
 #define VTO_ROW_MAX 1000000u
 #define VTO_CACHE_PAGES 64
-typedef enum { VTO_ERROR=-1,VTO_INVALID=-2,VTO_EXISTS=-3,VTO_LIMIT=-4,
+typedef enum { VTO_ERROR=-1,VTO_INVALID=-2,VTO_EXISTS=-3,VTO_LIMIT=-4,VTO_CANCELLED=-5,
                VTO_MISS=0,VTO_EXACT=1,VTO_AMBIGUOUS=2 } VtoResult;
-typedef struct {sqlite3 *db;sqlite3_stmt *lookup,*insert,*conflict;unsigned writing;uint32_t rows;} VtoIndex;
+typedef int (*VtoProgress)(void *,uint32_t);
+typedef struct {sqlite3 *db;sqlite3_stmt *lookup,*insert,*conflict;unsigned writing;uint32_t rows;VtoProgress progress;void *progress_ctx;} VtoIndex;
 /* Create a NEW staging file exclusively. Commit is required before use;
  * the caller must publish the file only on success, and keep the source. */
 int vto_create(VtoIndex *,const char *path,const char *title);
+/* Only for a newly and exclusively created staging directory, owned by the
+ * importer. Vita's storage may reject POSIX exclusive-open flags. */
+int vto_create_in_stage(VtoIndex *,const char *path,const char *title);
+void vto_progress(VtoIndex *,VtoProgress,void *);
 int vto_add(VtoIndex *,const char *key,size_t kn,const char *text,size_t tn);
 int vto_finish(VtoIndex *);
 int vto_open(VtoIndex *,const char *path,const char *title);

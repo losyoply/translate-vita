@@ -3,6 +3,10 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <errno.h>
+#ifdef VTO_VITA
+#include <psp2/io/fcntl.h>
+#include <psp2/io/stat.h>
+#endif
 
 static int title_ok(const char *s){
     if(!s||strlen(s)!=9)return 0;
@@ -34,12 +38,24 @@ void vto_close(VtoIndex *x){
     if(x->db){if(x->writing)exec(x->db,"ROLLBACK");sqlite3_close(x->db);}
     memset(x,0,sizeof(*x));
 }
-int vto_create(VtoIndex *x,const char *path,const char *title){
+static int create_index(VtoIndex *x,const char *path,const char *title,int staged){
     if(!x||!path||!*path||!title_ok(title))return VTO_INVALID;
     memset(x,0,sizeof(*x));
-    int fd=open(path,O_CREAT|O_EXCL|O_WRONLY,0666);
-    if(fd<0)return errno==EEXIST?VTO_EXISTS:VTO_ERROR;
-    if(close(fd))return VTO_ERROR;
+#ifdef VTO_VITA
+    if(staged){
+        SceIoStat st;int rc=sceIoGetstat(path,&st);
+        if(rc!=(int)0x80010002)return rc>=0?VTO_EXISTS:VTO_ERROR;
+        SceUID fd=sceIoOpen(path,SCE_O_CREAT|SCE_O_WRONLY,0666);
+        if(fd<0||sceIoClose(fd)<0)return VTO_ERROR;
+    }else
+#else
+    (void)staged;
+#endif
+    {
+        int fd=open(path,O_CREAT|O_EXCL|O_WRONLY,0666);
+        if(fd<0)return errno==EEXIST?VTO_EXISTS:VTO_ERROR;
+        if(close(fd))return VTO_ERROR;
+    }
     sqlite3_stmt *s=0;
     if(!open_db(&x->db,path,SQLITE_OPEN_READWRITE)||
        !exec(x->db,"PRAGMA page_size=4096; PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL; BEGIN IMMEDIATE;"))goto bad;
@@ -55,8 +71,12 @@ bad:
     if(s)sqlite3_finalize(s);
     vto_close(x);return VTO_ERROR;
 }
+int vto_create(VtoIndex *x,const char *path,const char *title){return create_index(x,path,title,0);}
+int vto_create_in_stage(VtoIndex *x,const char *path,const char *title){return create_index(x,path,title,1);}
+void vto_progress(VtoIndex *x,VtoProgress cb,void *ctx){if(x){x->progress=cb;x->progress_ctx=ctx;}}
 int vto_add(VtoIndex *x,const char *k,size_t kn,const char *v,size_t vn){
     if(!x||x->writing!=1)return VTO_ERROR;
+    if(x->progress&&x->progress(x->progress_ctx,x->rows)){x->writing=2;return VTO_CANCELLED;}
     if(kn>VTO_KEY_MAX||vn>VTO_TEXT_MAX||!vto_utf8(k,kn)||!vto_utf8(v,vn)){x->writing=2;return VTO_INVALID;}
     if(x->rows>=VTO_ROW_MAX){x->writing=2;return VTO_LIMIT;}
     sqlite3_stmt *ss[2]={x->insert,x->conflict};

@@ -18,6 +18,7 @@
 #include <stdint.h>
 #include "manager_labels.h"
 #include "offline_ui.h"
+#include "import_job.h"
 #define W 960
 #define H 544
 #define PITCH 960
@@ -47,9 +48,29 @@ static OfflineFile offline_files[VOU_FILE_MAX];
 static VouState offline;
 static unsigned offline_count;
 static int offline_scan_rc,offline_truncated;
+static VouImportJob import_job;
+static SceUID import_thread=-1;
+static int import_confirm,import_notice;
+static unsigned import_tick;
+static int import_running(void){unsigned s=vou_job_state(&import_job);return s==VOU_JOB_WORK||s==VOU_JOB_COMMIT;}
+static int import_entry(SceSize n,void *p){(void)n;(void)p;vou_job_run(&import_job);return 0;}
+static void start_import(void){
+    import_confirm=0;
+    if(import_thread>=0||offline.game>=count||offline.file>=offline_count)return;
+    if(!vou_job_prepare(&import_job,VOU_ROOT,games[offline.game].id,offline_files[offline.file].name,sceKernelGetSystemTimeWide()))return;
+    import_thread=sceKernelCreateThread("vtOfflineImport",import_entry,0x10000100,96*1024,0,0,0);
+    if(import_thread<0||sceKernelStartThread(import_thread,0,0)<0){
+        if(import_thread>=0)sceKernelDeleteThread(import_thread);
+        import_thread=-1;import_job.result=VOU_JOB_DIR;__atomic_store_n(&import_job.state,VOU_JOB_FAIL,__ATOMIC_RELEASE);
+    }
+    import_notice=1;
+}
+static void dismiss_import(void){if(!import_running()&&import_thread<0)import_notice=0;}
 
 static void scan_offline(void){
     vou_rescan(&offline);offline_count=0;offline_truncated=0;offline_scan_rc=0;
+    /* Only our independent application's directory tree. */
+    if(!vou_make_dirs(VOU_ROOT)){offline_scan_rc=-1;return;}
     SceUID d=sceIoDopen(VOU_IMPORT_DIR);
     if(d<0){offline_scan_rc=d;return;}
     SceIoDirent e;int r;
@@ -262,6 +283,8 @@ static void draw_offline(void){
         }
         if(offline_truncated)bitmap(24,388,ml_of_scan_limit,muted);
         page_buttons=offline_count>VOU_ROWS;scan_button=1;select_button=offline_count>0;note=&ml_of_import_wait;
+        action=ml_of_import;
+        if(offline.game>=count&&offline_count)note=&ml_of_need_game;
     }else{
         box(24,148,912,70,0xff332a22);bitmap(42,171,ml_of_trigger,muted);
         for(unsigned i=0;i<VOU_TRIGGER_COUNT;i++){
@@ -276,9 +299,34 @@ static void draw_offline(void){
     offline_button(24,168,ml_return,1);offline_button(208,112,prev,page_buttons);offline_button(328,112,next,page_buttons);
     offline_button(456,216,ml_of_scan,scan_button);offline_button(688,248,action,select_button);
     bitmap(24,504,*note,muted);
+    if(import_confirm||import_notice){
+        box(96,118,768,316,0xff30231c);
+        unsigned s=vou_job_state(&import_job);
+        if(import_confirm){
+            bitmap(120,140,ml_of_confirm_import,white);bitmap(120,193,ml_of_bind,muted);
+            txt(280,193,550,games[offline.game].id,white);bitmap(120,231,ml_of_file,muted);
+            txt(280,231,550,offline_files[offline.file].name,white);
+            bitmap(120,273,ml_of_format,muted);bitmap(120,310,ml_of_keep,muted);
+            box(120,364,330,52,0xff66574a);center(120,364,330,52,ml_of_cancel,white);
+            box(510,364,330,52,0xff946b2d);center(510,364,330,52,ml_of_confirm,white);
+        }else{
+            Label title=s==VOU_JOB_OK?ml_of_success:s==VOU_JOB_FAIL?ml_of_fail:s==VOU_JOB_CANCEL?ml_of_cancelled:s==VOU_JOB_COMMIT?ml_of_commit:ml_of_work;
+            bitmap(120,140,title,white);bitmap(120,198,ml_of_rows,muted);snprintf(line,sizeof(line),"%u",vou_job_rows(&import_job));txt(380,198,420,line,white);
+            txt(120,238,710,import_job.title,muted);bitmap(120,273,ml_of_keep,muted);
+            if(import_running()){
+                box(120,313,720,12,0xff51483e);box(120+(int)(import_tick%13)*48,313,144,12,accent);
+                if(s==VOU_JOB_WORK){box(510,364,330,52,0xff66574a);center(510,364,330,52,__atomic_load_n(&import_job.cancel,__ATOMIC_ACQUIRE)?ml_of_cancel_pending:ml_of_cancel,white);}
+            }else{
+                if(s==VOU_JOB_OK)bitmap(120,313,ml_of_not_active,muted);
+                else if(s==VOU_JOB_FAIL){snprintf(line,sizeof(line),"Error %d",import_job.result);txt(120,310,180,line,white);bitmap(310,313,ml_of_storage,muted);}
+                box(510,364,330,52,0xff66574a);center(510,364,330,52,ml_of_close,white);
+            }
+        }
+    }
 }
 static void offline_select(void){
     if(offline.page==VOU_HOME)vou_page(&offline,VOU_GAMES);
+    else if(offline.page==VOU_PACKS){vou_select(&offline,count,offline_count);if(offline.game<count&&offline.file<offline_count)import_confirm=1;}
     else vou_select(&offline,count,offline_count);
 }
 static void offline_step(int delta){
@@ -286,12 +334,14 @@ static void offline_step(int delta){
     else vou_move(&offline,count,offline_count,delta*(int)VOU_ROWS);
 }
 static void offline_tap(int x,int y){
+    if(import_confirm){if(y>=364&&y<416){if(x>=120&&x<450)import_confirm=0;else if(x>=510&&x<840)start_import();}return;}
+    if(import_notice){if(y>=364&&y<416&&x>=510&&x<840){if(import_running())vou_job_cancel(&import_job);else dismiss_import();}return;}
     int tab=vou_tab_at(x,y);if(tab>=0){vou_page(&offline,(unsigned)tab);return;}
     int row=vou_row_at(x,y);
     if(row>=0&&(offline.page==VOU_GAMES||offline.page==VOU_PACKS)){
         unsigned i=(offline.page==VOU_GAMES?offline.gfirst:offline.ffirst)+(unsigned)row;
         if(offline.page==VOU_GAMES&&i<count){offline.gcursor=i;offline_select();}
-        else if(offline.page==VOU_PACKS&&i<offline_count){offline.fcursor=i;offline_select();}
+        else if(offline.page==VOU_PACKS&&i<offline_count){offline.fcursor=i;vou_select(&offline,count,offline_count);}
         return;
     }
     if(offline.page==VOU_SUBTITLE&&y>=160&&y<206&&x>=394&&x<902){unsigned i=(unsigned)(x-394)/174;if(i<VOU_TRIGGER_COUNT&&(x-394)%174<160)offline.trigger=i;return;}
@@ -305,6 +355,8 @@ static void offline_tap(int x,int y){
     }
 }
 static void offline_pad(unsigned press){
+    if(import_confirm){if(press&back_button)import_confirm=0;else if(press&confirm_button)start_import();return;}
+    if(import_notice){if(press&(confirm_button|back_button)){if(import_running())vou_job_cancel(&import_job);else dismiss_import();}return;}
     if(press&back_button){done=1;return;}
     if(press&SCE_CTRL_L1)vou_tab(&offline,-1);
     else if(press&SCE_CTRL_R1)vou_tab(&offline,1);
@@ -330,6 +382,12 @@ int main(void){
         if(touch){tx=d.report[0].x/2;ty=d.report[0].y/2;}
         if(was_touch&&!touch){offline_tap(tx,ty);redraw=1;}
         was_touch=touch;if(done)break;
+        if(import_notice&&import_thread>=0){
+            if(!import_running()){
+                /* Wait only after terminal state, so the UI never blocks on I/O. */
+                sceKernelWaitThreadEnd(import_thread,0,0);sceKernelDeleteThread(import_thread);import_thread=-1;redraw=1;
+            }else if(++import_tick%4==0)redraw=1;
+        }
         if(redraw){
             fb=buffers+frame*W*H;draw_offline();SceDisplayFrameBuf f={sizeof(f),fb,PITCH,0,W,H};
             if(sceDisplaySetFrameBuf(&f,SCE_DISPLAY_SETBUF_NEXTFRAME)<0)break;

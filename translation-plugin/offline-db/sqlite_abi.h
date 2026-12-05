@@ -34,6 +34,8 @@ int sqlite3_column_bytes(sqlite3_stmt *,int);
 int sqlite3_column_int(sqlite3_stmt *,int);
 const unsigned char *sqlite3_column_text(sqlite3_stmt *,int);
 int sqlite3_limit(sqlite3 *,int,int);
+int sqlite3_initialize(void);
+int sqlite3_libversion_number(void);
 #else
 #include <sqlite3.h>
 #endif
