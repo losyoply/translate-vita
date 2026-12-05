@@ -11,14 +11,14 @@
 #define VOU_FILE_NAME 256u
 #define VOU_ROOT "ux0:data/VitaTranslateOffline"
 #define VOU_IMPORT_DIR VOU_ROOT "/import"
-enum { VOU_HOME, VOU_GAMES, VOU_PACKS, VOU_SUBTITLE, VOU_PAGE_COUNT };
+enum { VOU_GAMES, VOU_HOME, VOU_PACKS, VOU_SOURCES, VOU_SUBTITLE, VOU_PAGE_COUNT };
 enum { VOU_AUTO, VOU_MANUAL, VOU_PAUSE, VOU_TRIGGER_COUNT };
 enum { VOU_EMPTY, VOU_JSON, VOU_SQLITE };
 enum { VOU_SELECT, VOU_RESCAN, VOU_BACK, VOU_PREV, VOU_NEXT, VOU_NOOP };
-typedef struct {unsigned page,game,file,gcursor,fcursor,gfirst,ffirst,trigger,font;} VouState;
+typedef struct {unsigned page,game,file,gcursor,fcursor,gfirst,ffirst,pcursor,pfirst,menu,trigger,font;} VouState;
 static inline void vou_init(VouState *s){memset(s,0,sizeof(*s));s->game=s->file=VOU_NONE;s->font=26;}
 static inline void vou_page(VouState *s,unsigned p){if(p<VOU_PAGE_COUNT)s->page=p;}
-static inline void vou_tab(VouState *s,int delta){s->page=(s->page+VOU_PAGE_COUNT+(delta<0?VOU_PAGE_COUNT-1:1))%VOU_PAGE_COUNT;}
+static inline unsigned vou_back_page(unsigned page){return page==VOU_HOME?VOU_GAMES:page==VOU_GAMES?VOU_GAMES:VOU_HOME;}
 static inline unsigned vou_clamp(unsigned i,unsigned count){return !count?0:i<count?i:count-1;}
 static inline void vou_scroll(unsigned *cursor,unsigned *first,unsigned count,int delta){
     if(!count){*cursor=*first=0;return;}
@@ -31,11 +31,11 @@ static inline void vou_scroll(unsigned *cursor,unsigned *first,unsigned count,in
 }
 static inline void vou_move(VouState *s,unsigned games,unsigned files,int delta){
     if(s->page==VOU_GAMES)vou_scroll(&s->gcursor,&s->gfirst,games,delta);
-    if(s->page==VOU_PACKS)vou_scroll(&s->fcursor,&s->ffirst,files,delta);
+    if(s->page==VOU_SOURCES)vou_scroll(&s->fcursor,&s->ffirst,files,delta);
 }
 static inline void vou_select(VouState *s,unsigned games,unsigned files){
     if(s->page==VOU_GAMES&&s->gcursor<games)s->game=s->gcursor;
-    if(s->page==VOU_PACKS&&s->fcursor<files)s->file=s->fcursor;
+    if(s->page==VOU_SOURCES&&s->fcursor<files)s->file=s->fcursor;
     if(s->page==VOU_SUBTITLE)s->trigger=(s->trigger+1)%VOU_TRIGGER_COUNT;
 }
 static inline void vou_rescan(VouState *s){s->file=VOU_NONE;s->fcursor=s->ffirst=0;}
@@ -50,7 +50,7 @@ static inline unsigned vou_file_kind(const char *name){
     return VOU_EMPTY;
 }
 /* Exact shared geometry: 960x544. Touch action tests exercise boundaries. */
-static inline int vou_tab_at(int x,int y){if(y<80||y>=124||x<24||x>=936)return -1;unsigned i=(unsigned)(x-24)/228;return (x-24)%228<220?(int)i:-1;}
+static inline int vou_menu_at(int x,int y){if(x<24||x>=936||y<200||y>=380)return -1;unsigned off=(unsigned)(y-200);return off%60<54?(int)(off/60):-1;}
 static inline int vou_row_at(int x,int y){if(x<24||x>=936||y<152||y>=384)return -1;unsigned off=(unsigned)(y-152);return off%58<54?(int)(off/58):-1;}
 static inline unsigned vou_footer_at(int x,int y){
     if(y<440||y>=488)return VOU_NOOP;

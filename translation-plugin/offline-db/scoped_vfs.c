@@ -44,6 +44,10 @@ static int path_valid(const char *p){
 }
 static int allowed(const char *p){size_t n=strlen(root_path);return n&&path_valid(p)&&!strncmp(p,root_path,n)&&p[n]=='/';}
 static int writable(const char *p){return !strcmp(p,stage_path)||!strcmp(p,journal_path);}
+int vto_vfs_readonly(const char *root){
+    if(opened||!path_valid(root))return 0;
+    strcpy(root_path,root);stage_path[0]=journal_path[0]=0;last_io=0;memset(&stats,0,sizeof(stats));return 1;
+}
 int vto_vfs_scope(const char *root,const char *stage){
     if(opened||!path_valid(root)||!path_valid(stage))return 0;
     size_t n=strlen(root);if(strncmp(stage,root,n)||stage[n]!='/'||strncmp(stage+n,"/index/",7)||!strstr(stage,"/.pending-")||strlen(stage)+8>=PCAP)return 0;

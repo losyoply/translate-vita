@@ -4,6 +4,16 @@ from PIL import Image, ImageDraw, ImageFont
 root=Path('build');root.mkdir(exist_ok=True)
 fontpath='/System/Library/Fonts/STHeiti Medium.ttc'
 labels={
+    'back':('返回',24),'my_games':('我的遊戲',25),'game_manage':('遊戲管理',25),
+    'pack_list':('已匯入的翻譯包',25),'add_pack':('新增翻譯包',25),'sub_settings':('字幕設定',25),
+    'pack_empty':('尚無已匯入的翻譯包',22),'pack_ready':('已選用（遊戲翻譯尚未啟用）',20),
+    'pack_unselected':('尚未選用翻譯包',22),'pack_use':('選用翻譯包',24),'pack_saved':('已保存選擇',22),
+    'pack_error':('無法讀取或保存選擇，請重試',21),'pack_bad':('略過無效的資料庫',20),
+    'game_hint':('選擇遊戲，管理其離線翻譯',20),'manage_hint':('選擇功能；返回可更換遊戲',20),
+    'pack_hint':('選用已匯入的翻譯包，不需重新建立索引',20),
+    'source_hint':('為目前遊戲新增翻譯包，原檔不會改動',20),
+    'game_open':('進入遊戲管理',24),'open':('開啟',24),'refresh':('重新整理',24),
+    'rows_short':('筆',20),'pack_count':('份已匯入',20),
     'return':('離開',24),'prev':('上一頁',22),'next':('下一頁',22),'no_games':('未找到正式 PS Vita 遊戲。',24),
     'offline':('離線預翻譯',24),'of_heading':('Vita Translate Offline',34),
     'of_home':('總覽',23),'of_games':('遊戲',23),'of_packs':('預翻譯',23),'of_subtitle':('字幕',23),

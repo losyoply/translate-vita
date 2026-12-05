@@ -19,6 +19,7 @@
 #include "manager_labels.h"
 #include "offline_ui.h"
 #include "import_job.h"
+#include "catalog.h"
 #define W 960
 #define H 544
 #define PITCH 960
@@ -52,7 +53,15 @@ static VouImportJob import_job;
 static SceUID import_thread=-1;
 static int import_confirm,import_notice;
 static unsigned import_tick;
+static VouCatalog catalog;
+static int catalog_message;
 static int import_running(void){unsigned s=vou_job_state(&import_job);return s==VOU_JOB_WORK||s==VOU_JOB_COMMIT;}
+static void scan_catalog(void){
+    if(import_thread>=0||offline.game>=count)return;
+    catalog_message=vou_catalog_scan(&catalog,VOU_ROOT,games[offline.game].id)?0:-1;
+    offline.pcursor=catalog.selected<catalog.count?catalog.selected:0;
+    offline.pfirst=0;vou_scroll(&offline.pcursor,&offline.pfirst,catalog.count,0);
+}
 static int import_entry(SceSize n,void *p){(void)n;(void)p;vou_job_run(&import_job);return 0;}
 static void start_import(void){
     import_confirm=0;
@@ -65,7 +74,7 @@ static void start_import(void){
     }
     import_notice=1;
 }
-static void dismiss_import(void){if(!import_running()&&import_thread<0)import_notice=0;}
+static void dismiss_import(void){if(!import_running()&&import_thread<0){import_notice=0;if(vou_job_state(&import_job)==VOU_JOB_OK){offline.page=VOU_PACKS;scan_catalog();}}}
 
 static void scan_offline(void){
     vou_rescan(&offline);offline_count=0;offline_truncated=0;offline_scan_rc=0;
@@ -238,25 +247,20 @@ static void draw_offline(void){
     const uint32_t white=0xfff7f7f7,muted=0xffd9cbb0,accent=0xff9cd4ec;
     box(0,0,W,H,0xff201710);box(0,0,W,76,0xff37291b);
     bitmap(24,10,ml_of_heading,white);bitmap(24,49,ml_of_preview,muted);
-    Label tabs[]={ml_of_home,ml_of_games,ml_of_packs,ml_of_subtitle};
-    for(unsigned i=0;i<VOU_PAGE_COUNT;i++){
-        int x=24+(int)i*228;box(x,80,220,44,i==offline.page?0xff695132:0xff332a22);
-        center(x,80,220,44,tabs[i],i==offline.page?white:muted);
-        if(i==offline.page)box(x,120,220,4,accent);
-    }
-    const Label *note=&ml_of_bind_wait;
+    Label pages[]={ml_my_games,ml_game_manage,ml_pack_list,ml_add_pack,ml_sub_settings};
+    box(24,80,912,44,0xff332a22);bitmap(42,89,pages[offline.page],white);
+    if(offline.page!=VOU_GAMES&&offline.game<count)txt(780,90,150,games[offline.game].id,accent);
+    const Label *note=&ml_game_hint;
     Label action=ml_of_choose,prev=ml_prev,next=ml_next;
     int page_buttons=0,scan_button=0,select_button=1;
     char line[100];
     if(offline.page==VOU_HOME){
-        box(24,140,912,74,0xff332a22);bitmap(42,152,ml_of_game,muted);
-        if(offline.game<count){txt(240,150,660,names[offline.game],white);txt(240,177,180,games[offline.game].id,muted);bitmap(450,177,!strcmp(games[offline.game].id,"PCSG01157")?ml_of_hook_ok:ml_of_hook_unknown,accent);}
-        else bitmap(240,166,ml_of_none,muted);
-        box(24,224,912,74,0xff332a22);bitmap(42,237,ml_of_pack,muted);
-        if(offline.file<offline_count){OfflineFile *f=&offline_files[offline.file];txt(240,234,668,f->name,white);offline_file_size(line,sizeof(line),f->bytes);txt(240,262,240,line,muted);}
-        else bitmap(240,251,ml_of_none,muted);
-        box(24,308,912,72,0xff332a22);bitmap(42,320,ml_of_hook,white);bitmap(240,320,ml_of_ready,muted);bitmap(42,351,ml_of_home_note,muted);
-        action=ml_of_go_games;
+        if(offline.game<count){txt(32,133,896,names[offline.game],white);bitmap(32,166,!strcmp(games[offline.game].id,"PCSG01157")?ml_of_hook_ok:ml_of_hook_unknown,accent);}
+        Label cards[]={ml_pack_list,ml_add_pack,ml_sub_settings};
+        for(unsigned i=0;i<3;i++){int y=200+(int)i*60;box(24,y,912,54,i==offline.menu?0xff554235:0xff332a22);bitmap(42,y+15,cards[i],white);txt(892,y+16,32,">",accent);}
+        snprintf(line,sizeof(line),"%u",catalog.count);txt(650,216,85,line,accent);bitmap(738,216,ml_pack_count,muted);
+        bitmap(24,388,catalog_message<0?ml_pack_error:catalog.selected<catalog.count?ml_pack_ready:ml_pack_unselected,muted);
+        action=ml_open;note=&ml_manage_hint;
     }else if(offline.page==VOU_GAMES){
         bitmap(24,130,ml_of_game,muted);snprintf(line,sizeof(line),"%u%s",count,truncated?"+":"");txt(842,129,90,line,muted);
         if(!count)bitmap(30,178,ml_no_games,muted);
@@ -267,8 +271,20 @@ static void draw_offline(void){
             bitmap(240,y+29,!strcmp(games[i].id,"PCSG01157")?ml_of_hook_ok:ml_of_hook_unknown,accent);
             if(i==offline.game)center(790,y+5,130,44,ml_of_selected,accent);
         }
-        page_buttons=count>VOU_ROWS;select_button=count>0;
+        page_buttons=count>VOU_ROWS;select_button=count>0;action=ml_game_open;
     }else if(offline.page==VOU_PACKS){
+        snprintf(line,sizeof(line),"%u%s",catalog.count,catalog.truncated?"+":"");txt(840,129,90,line,muted);
+        if(!catalog.count)bitmap(32,170,catalog.error?ml_pack_error:ml_pack_empty,muted);
+        for(unsigned row=0;row<VOU_ROWS&&offline.pfirst+row<catalog.count;row++){
+            unsigned i=offline.pfirst+row;VouPack *p=&catalog.packs[i];int y=152+(int)row*58;
+            box(24,y,912,54,i==offline.pcursor?0xff554235:0xff332a22);txt(42,y+3,700,p->source,white);
+            snprintf(line,sizeof(line),"%u",p->rows);txt(42,y+28,110,line,muted);bitmap(154,y+30,ml_rows_short,muted);
+            offline_file_size(line,sizeof(line),p->bytes);txt(246,y+28,180,line,muted);txt(440,y+28,300,p->id,muted);
+            if(i==catalog.selected)center(790,y+5,130,44,ml_of_selected,accent);
+        }
+        if(catalog_message)bitmap(24,388,catalog_message>0?ml_pack_saved:ml_pack_error,muted);else if(catalog.invalid)bitmap(24,388,ml_pack_bad,muted);
+        page_buttons=catalog.count>VOU_ROWS;scan_button=1;select_button=catalog.count>0&&!catalog.error;action=ml_pack_use;note=&ml_pack_hint;
+    }else if(offline.page==VOU_SOURCES){
         bitmap(24,130,ml_of_source,muted);snprintf(line,sizeof(line),"%u%s",offline_count,offline_truncated?"+":"");txt(840,129,90,line,muted);
         if(!offline_count){
             bitmap(32,170,offline_scan_rc==ENOENT_VITA?ml_of_dir_missing:offline_scan_rc<0?ml_of_dir_error:ml_of_no_files,muted);
@@ -282,7 +298,7 @@ static void draw_offline(void){
             if(i==offline.file)center(790,y+5,130,44,ml_of_selected,accent);
         }
         if(offline_truncated)bitmap(24,388,ml_of_scan_limit,muted);
-        page_buttons=offline_count>VOU_ROWS;scan_button=1;select_button=offline_count>0;note=&ml_of_import_wait;
+        page_buttons=offline_count>VOU_ROWS;scan_button=1;select_button=offline_count>0;note=&ml_source_hint;
         action=ml_of_import;
         if(offline.game>=count&&offline_count)note=&ml_of_need_game;
     }else{
@@ -295,9 +311,8 @@ static void draw_offline(void){
         box(24,300,912,84,0xff101010);center(24,300,912,84,*ml_of_samples[(offline.font-16)/2],white);
         prev=ml_of_minus;next=ml_of_plus;action=ml_of_change;page_buttons=1;note=&ml_of_sub_wait;
     }
-    bitmap(24,410,ml_of_nav,muted);
-    offline_button(24,168,ml_return,1);offline_button(208,112,prev,page_buttons);offline_button(328,112,next,page_buttons);
-    offline_button(456,216,ml_of_scan,scan_button);offline_button(688,248,action,select_button);
+    offline_button(24,168,offline.page==VOU_GAMES?ml_return:ml_back,1);offline_button(208,112,prev,page_buttons);offline_button(328,112,next,page_buttons);
+    offline_button(456,216,offline.page==VOU_PACKS?ml_refresh:ml_of_scan,scan_button);offline_button(688,248,action,select_button);
     bitmap(24,504,*note,muted);
     if(import_confirm||import_notice){
         box(96,118,768,316,0xff30231c);
@@ -329,31 +344,40 @@ static void draw_offline(void){
     }
 }
 static void offline_select(void){
-    if(offline.page==VOU_HOME)vou_page(&offline,VOU_GAMES);
-    else if(offline.page==VOU_PACKS){vou_select(&offline,count,offline_count);if(offline.game<count&&offline.file<offline_count)import_confirm=1;}
+    if(offline.page==VOU_GAMES){vou_select(&offline,count,offline_count);if(offline.game<count){offline.menu=0;scan_catalog();offline.page=VOU_HOME;}}
+    else if(offline.page==VOU_HOME&&offline.game<count){if(offline.menu==0){scan_catalog();offline.page=VOU_PACKS;}else if(offline.menu==1){scan_offline();offline.page=VOU_SOURCES;}else offline.page=VOU_SUBTITLE;}
+    else if(offline.page==VOU_PACKS){if(offline.game<count&&offline.pcursor<catalog.count&&!catalog.error)catalog_message=vou_catalog_select(&catalog,VOU_ROOT,games[offline.game].id,offline.pcursor)?1:-1;}
+    else if(offline.page==VOU_SOURCES){vou_select(&offline,count,offline_count);if(offline.game<count&&offline.file<offline_count)import_confirm=1;}
     else vou_select(&offline,count,offline_count);
+}
+static void offline_back(void){if(offline.page==VOU_GAMES){done=1;return;}offline.page=vou_back_page(offline.page);if(offline.page==VOU_GAMES)offline.game=VOU_NONE;}
+static void offline_move(int delta){
+    if(offline.page==VOU_HOME){int n=(int)offline.menu+delta;offline.menu=(unsigned)(n<0?0:n>2?2:n);}
+    else if(offline.page==VOU_PACKS)vou_scroll(&offline.pcursor,&offline.pfirst,catalog.count,delta);
+    else vou_move(&offline,count,offline_count,delta);
 }
 static void offline_step(int delta){
     if(offline.page==VOU_SUBTITLE)vou_font(&offline,delta<0?-2:2);
-    else vou_move(&offline,count,offline_count,delta*(int)VOU_ROWS);
+    else if(offline.page!=VOU_HOME)offline_move(delta*(int)VOU_ROWS);
 }
 static void offline_tap(int x,int y){
     if(import_confirm){if(y>=364&&y<416){if(x>=120&&x<450)import_confirm=0;else if(x>=510&&x<840)start_import();}return;}
     if(import_notice){if(y>=364&&y<416&&x>=510&&x<840){if(import_running())vou_job_cancel(&import_job);else dismiss_import();}return;}
-    int tab=vou_tab_at(x,y);if(tab>=0){vou_page(&offline,(unsigned)tab);return;}
+    if(offline.page==VOU_HOME){int menu=vou_menu_at(x,y);if(menu>=0){offline.menu=(unsigned)menu;offline_select();return;}}
     int row=vou_row_at(x,y);
-    if(row>=0&&(offline.page==VOU_GAMES||offline.page==VOU_PACKS)){
-        unsigned i=(offline.page==VOU_GAMES?offline.gfirst:offline.ffirst)+(unsigned)row;
+    if(row>=0&&(offline.page==VOU_GAMES||offline.page==VOU_PACKS||offline.page==VOU_SOURCES)){
+        unsigned i=(offline.page==VOU_GAMES?offline.gfirst:offline.page==VOU_PACKS?offline.pfirst:offline.ffirst)+(unsigned)row;
         if(offline.page==VOU_GAMES&&i<count){offline.gcursor=i;offline_select();}
-        else if(offline.page==VOU_PACKS&&i<offline_count){offline.fcursor=i;vou_select(&offline,count,offline_count);}
+        else if(offline.page==VOU_PACKS&&i<catalog.count)offline.pcursor=i;
+        else if(offline.page==VOU_SOURCES&&i<offline_count){offline.fcursor=i;vou_select(&offline,count,offline_count);}
         return;
     }
     if(offline.page==VOU_SUBTITLE&&y>=160&&y<206&&x>=394&&x<902){unsigned i=(unsigned)(x-394)/174;if(i<VOU_TRIGGER_COUNT&&(x-394)%174<160)offline.trigger=i;return;}
     switch(vou_footer_at(x,y)){
-    case VOU_BACK:done=1;break;
+    case VOU_BACK:offline_back();break;
     case VOU_PREV:offline_step(-1);break;
     case VOU_NEXT:offline_step(1);break;
-    case VOU_RESCAN:if(offline.page==VOU_PACKS)scan_offline();break;
+    case VOU_RESCAN:if(offline.page==VOU_PACKS)scan_catalog();else if(offline.page==VOU_SOURCES)scan_offline();break;
     case VOU_SELECT:offline_select();break;
     default:break;
     }
@@ -361,14 +385,14 @@ static void offline_tap(int x,int y){
 static void offline_pad(unsigned press){
     if(import_confirm){if(press&back_button)import_confirm=0;else if(press&confirm_button)start_import();return;}
     if(import_notice){if(press&(confirm_button|back_button)){if(import_running())vou_job_cancel(&import_job);else dismiss_import();}return;}
-    if(press&back_button){done=1;return;}
-    if(press&SCE_CTRL_L1)vou_tab(&offline,-1);
-    else if(press&SCE_CTRL_R1)vou_tab(&offline,1);
-    else if(press&SCE_CTRL_UP)vou_move(&offline,count,offline_count,-1);
-    else if(press&SCE_CTRL_DOWN)vou_move(&offline,count,offline_count,1);
+    if(press&back_button){offline_back();return;}
+    if(press&SCE_CTRL_L1)offline_step(-1);
+    else if(press&SCE_CTRL_R1)offline_step(1);
+    else if(press&SCE_CTRL_UP)offline_move(-1);
+    else if(press&SCE_CTRL_DOWN)offline_move(1);
     else if(press&SCE_CTRL_LEFT)offline_step(-1);
     else if(press&SCE_CTRL_RIGHT)offline_step(1);
-    else if(press&SCE_CTRL_TRIANGLE){if(offline.page==VOU_PACKS)scan_offline();}
+    else if(press&SCE_CTRL_TRIANGLE){if(offline.page==VOU_PACKS)scan_catalog();else if(offline.page==VOU_SOURCES)scan_offline();}
     else if(press&confirm_button)offline_select();
 }
 int main(void){
