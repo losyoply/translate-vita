@@ -8,7 +8,8 @@
 enum { VOU_JOB_IDLE, VOU_JOB_WORK, VOU_JOB_COMMIT, VOU_JOB_OK, VOU_JOB_FAIL, VOU_JOB_CANCEL };
 enum { VOU_JOB_DIR=-20,VOU_JOB_SQLITE=-21,VOU_JOB_VERIFY=-22,VOU_JOB_PUBLISH=-23,VOU_JOB_CLEANUP=-24 };
 typedef struct {
-    unsigned state,rows,cancel;
+    unsigned state,rows,total,cancel,elapsed_ms;
+    uint64_t read_calls,write_calls,sync_calls,read_bytes,write_bytes,sync_us,peak_bytes;
     int result,detail;
     char title[10],source[VOU_FILE_NAME],root[512],published[768];
     uint64_t token;

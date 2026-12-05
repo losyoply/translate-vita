@@ -3,6 +3,11 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <errno.h>
+#ifndef VTO_IMPORT_CACHE_KIB
+#define VTO_IMPORT_CACHE_KIB 4096
+#endif
+#define VTO_STR1(x) #x
+#define VTO_STR(x) VTO_STR1(x)
 #ifdef VTO_VITA
 #include <psp2/io/fcntl.h>
 #include <psp2/io/stat.h>
@@ -57,14 +62,20 @@ static int create_index(VtoIndex *x,const char *path,const char *title,int stage
         if(close(fd))return VTO_ERROR;
     }
     sqlite3_stmt *s=0;
+    int fast=0;
+#if defined(VTO_EMBEDDED_SQLITE) && !defined(VTO_IMPORT_BASELINE)
+    fast=staged;
+#endif
     if(!open_db(&x->db,path,SQLITE_OPEN_READWRITE)||
-       !exec(x->db,"PRAGMA page_size=4096; PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL; BEGIN IMMEDIATE;"))goto bad;
+       !exec(x->db,fast?"PRAGMA page_size=4096; PRAGMA cache_size=-" VTO_STR(VTO_IMPORT_CACHE_KIB) "; PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF; BEGIN IMMEDIATE;":"PRAGMA page_size=4096; PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL; BEGIN IMMEDIATE;"))goto bad;
     x->writing=1;
-    if(!exec(x->db,"CREATE TABLE vto_meta(version INTEGER NOT NULL,title TEXT NOT NULL);"
-                   "CREATE TABLE vto_lines(src TEXT PRIMARY KEY COLLATE BINARY NOT NULL,dst TEXT NOT NULL,ambiguous INTEGER NOT NULL DEFAULT 0);" )||
+    if(!exec(x->db,"CREATE TABLE vto_meta(version INTEGER NOT NULL,title TEXT NOT NULL);")||
+       !exec(x->db,fast?"CREATE TABLE vto_lines(src TEXT PRIMARY KEY COLLATE BINARY NOT NULL,dst TEXT NOT NULL,ambiguous INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID;":"CREATE TABLE vto_lines(src TEXT PRIMARY KEY COLLATE BINARY NOT NULL,dst TEXT NOT NULL,ambiguous INTEGER NOT NULL DEFAULT 0);")||
        !prep(x->db,&s,"INSERT INTO vto_meta VALUES(1,?1)")||!bindstr(s,1,title,9)||sqlite3_step(s)!=SQLITE_DONE)goto bad;
     sqlite3_finalize(s);s=0;
-    if(!prep(x->db,&x->insert,"INSERT OR IGNORE INTO vto_lines(src,dst) VALUES(?1,?2)")||
+    if(fast){
+        if(!prep(x->db,&x->insert,"INSERT INTO vto_lines(src,dst) VALUES(?1,?2) ON CONFLICT(src) DO UPDATE SET ambiguous=1 WHERE vto_lines.ambiguous=0 AND vto_lines.dst<>excluded.dst COLLATE BINARY"))goto bad;
+    }else if(!prep(x->db,&x->insert,"INSERT OR IGNORE INTO vto_lines(src,dst) VALUES(?1,?2)")||
        !prep(x->db,&x->conflict,"UPDATE vto_lines SET ambiguous=1 WHERE src=?1 AND dst<>?2 COLLATE BINARY AND ambiguous=0"))goto bad;
     return VTO_EXACT;
 bad:
@@ -80,7 +91,7 @@ int vto_add(VtoIndex *x,const char *k,size_t kn,const char *v,size_t vn){
     if(kn>VTO_KEY_MAX||vn>VTO_TEXT_MAX||!vto_utf8(k,kn)||!vto_utf8(v,vn)){x->writing=2;return VTO_INVALID;}
     if(x->rows>=VTO_ROW_MAX){x->writing=2;return VTO_LIMIT;}
     sqlite3_stmt *ss[2]={x->insert,x->conflict};
-    for(unsigned i=0;i<2;i++){
+    for(unsigned i=0;i<(x->conflict?2u:1u);i++){
         sqlite3_stmt *s=ss[i];
         int ok=bindstr(s,1,k,kn)&&bindstr(s,2,v,vn)&&sqlite3_step(s)==SQLITE_DONE;
         if(!reset(s)||!ok){x->writing=2;return VTO_ERROR;}

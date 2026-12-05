@@ -64,6 +64,7 @@ unsigned vou_job_rows(const VouImportJob *j){return __atomic_load_n(&j->rows,__A
 static void state(VouImportJob *j,unsigned s){__atomic_store_n(&j->state,s,__ATOMIC_RELEASE);}
 void vou_job_cancel(VouImportJob *j){if(vou_job_state(j)==VOU_JOB_WORK)__atomic_store_n(&j->cancel,1,__ATOMIC_RELEASE);}
 static int progress(void *ctx,uint32_t n){VouImportJob *j=ctx;__atomic_store_n(&j->rows,n,__ATOMIC_RELAXED);return __atomic_load_n(&j->cancel,__ATOMIC_ACQUIRE)!=0;}
+static void total(void *ctx,uint32_t n){VouImportJob *j=ctx;__atomic_store_n(&j->total,n,__ATOMIC_RELAXED);}
 int vou_job_prepare(VouImportJob *j,const char *root,const char *title,const char *source,uint64_t token){
     if(!j||!root||!*root||strlen(root)>=sizeof(j->root)||!title||strlen(title)!=9||!vou_file_kind(source)||!token)return 0;
     for(unsigned i=0;i<9;i++)if(!((title[i]>='A'&&title[i]<='Z')||(title[i]>='0'&&title[i]<='9')))return 0;
@@ -82,7 +83,9 @@ static int verify(const char *p,const char *title,unsigned rows){
     VtoIndex x={0};sqlite3_stmt *s=0;int ok=0;
     if(vto_open(&x,p,title)!=VTO_EXACT)goto end;
     if(sqlite3_prepare_v2(x.db,"SELECT count(*) FROM vto_lines",-1,&s,0)!=SQLITE_OK||sqlite3_step(s)!=SQLITE_ROW)goto end;
-    int n=sqlite3_column_int(s,0);ok=n>0&&(unsigned)n<=rows&&sqlite3_step(s)==SQLITE_DONE;
+    int n=sqlite3_column_int(s,0);if(n<=0||(unsigned)n>rows||sqlite3_step(s)!=SQLITE_DONE)goto end;
+    sqlite3_finalize(s);s=0;
+    ok=sqlite3_prepare_v2(x.db,"PRAGMA integrity_check",-1,&s,0)==SQLITE_OK&&sqlite3_step(s)==SQLITE_ROW&&sqlite3_column_text(s,0)&&!strcmp((const char*)sqlite3_column_text(s,0),"ok")&&sqlite3_step(s)==SQLITE_DONE;
 end:
     if(s)sqlite3_finalize(s);
     vto_close(&x);return ok;
@@ -98,6 +101,9 @@ void vou_job_run(VouImportJob *j){
     if(!j||vou_job_state(j)!=VOU_JOB_WORK)return;
     char src[PATH_CAP],parent[PATH_CAP],stage[PATH_CAP],dest[PATH_CAP],db[PATH_CAP],name[48];
     VtoIndex x={0};int rc=VOU_JOB_DIR,owned=0;
+#ifdef VTO_EMBEDDED_SQLITE
+    uint64_t started=vto_vfs_now_us();int measured=0;
+#endif
     if(!vou_make_dirs(j->root)||!join(parent,sizeof(parent),j->root,"import")||!join(src,sizeof(src),parent,j->source)||kind(src)!=2)goto end;
     if(!join(parent,sizeof(parent),j->root,"index")||!join(dest,sizeof(dest),parent,j->title)||!ensure(dest))goto end;
     memcpy(parent,dest,strlen(dest)+1);
@@ -115,6 +121,7 @@ void vou_job_run(VouImportJob *j){
     /* Single worker owns all SQLite connections. Cap engine allocation;
      * this is not a cap on the whole process or framebuffer. */
     sqlite3_hard_heap_limit64(8*1024*1024);
+    sqlite3_memory_highwater(1);measured=1;
 #elif defined(VTO_VITA)
     rc=VOU_JOB_SQLITE;
     if(sceSysmoduleIsLoaded(SCE_SYSMODULE_SQLITE)<0&&sceSysmoduleLoadModule(SCE_SYSMODULE_SQLITE)<0)goto end;
@@ -122,6 +129,7 @@ void vou_job_run(VouImportJob *j){
 #endif
     rc=vto_create_in_stage(&x,db,j->title);if(rc!=VTO_EXACT)goto end;
     vto_progress(&x,progress,j);
+    x.total=total;
     rc=vou_file_kind(j->source)==VOU_JSON?vto_import_json(&x,src):vto_import_luna(&x,src);
     if(rc!=VTO_EXACT)goto end;
     if(progress(j,x.rows)){rc=VTO_CANCELLED;goto end;}
@@ -131,6 +139,9 @@ void vou_job_run(VouImportJob *j){
     if(!meta(&x,j->source)){rc=VTO_ERROR;goto end;}
     rc=vto_finish(&x);if(rc!=VTO_EXACT)goto end;
     vto_close(&x);
+#ifdef VTO_EMBEDDED_SQLITE
+    if(!vto_vfs_flush_stage()){rc=VOU_JOB_PUBLISH;goto end;}
+#endif
     if(!verify(db,j->title,rows)){rc=VOU_JOB_VERIFY;goto end;}
     if(!move(stage,dest)){rc=VOU_JOB_PUBLISH;goto end;}
     owned=0;memcpy(j->published,dest,strlen(dest)+1);rc=VTO_EXACT;
@@ -140,6 +151,10 @@ end:
 #endif
     vto_close(&x);
     if(owned&&!cleanup(stage,db))rc=VOU_JOB_CLEANUP;
+#ifdef VTO_EMBEDDED_SQLITE
+    if(measured){VtoIoStats st=vto_vfs_stats();j->read_calls=st.read_calls;j->write_calls=st.write_calls;j->read_bytes=st.read_bytes;j->write_bytes=st.write_bytes;j->sync_calls=st.sync_calls;j->sync_us=st.sync_us;j->peak_bytes=(uint64_t)sqlite3_memory_highwater(0);}
+    j->elapsed_ms=(unsigned)((vto_vfs_now_us()-started)/1000);
+#endif
     j->result=rc;
     state(j,rc==VTO_EXACT?VOU_JOB_OK:rc==VTO_CANCELLED?VOU_JOB_CANCEL:VOU_JOB_FAIL);
 }

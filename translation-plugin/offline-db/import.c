@@ -129,6 +129,14 @@ static int import_sqlite(VtoIndex *x,const char *source,const char *table,const 
     while((step=sqlite3_step(s))==SQLITE_ROW){const char *name=(const char *)sqlite3_column_text(s,1);if(name){has_k+=!strcmp(name,key);has_v+=!strcmp(name,text);}}
     if(step!=SQLITE_DONE||has_k!=1||has_v!=1)goto done;
     sqlite3_finalize(s);s=0;
+    if(x->total){
+        snprintf(query,sizeof(query),"SELECT count(*) FROM \"%s\"",table);
+        if(sqlite3_prepare_v2(db,query,-1,&s,0)!=SQLITE_OK||sqlite3_step(s)!=SQLITE_ROW)goto done;
+        int total=sqlite3_column_int(s,0);
+        if(total<=0||(unsigned)total>VTO_ROW_MAX){rc=VTO_LIMIT;goto done;}
+        x->total(x->progress_ctx,(uint32_t)total);
+        sqlite3_finalize(s);s=0;
+    }
     snprintf(query,sizeof(query),"SELECT \"%s\",\"%s\" FROM \"%s\"",key,text,table);
     if(sqlite3_prepare_v2(db,query,-1,&s,0)!=SQLITE_OK)goto done;
     unsigned count=0;

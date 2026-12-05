@@ -22,6 +22,16 @@
 typedef struct {sqlite3_file base;int fd,lock,write,main;char path[PCAP];} VFile;
 static char root_path[PCAP],stage_path[PCAP],journal_path[PCAP];
 static int last_io,opened,writer;
+static VtoIoStats stats;
+VtoIoStats vto_vfs_stats(void){return stats;}
+uint64_t vto_vfs_now_us(void){
+#ifdef VTO_VITA
+    return sceKernelGetSystemTimeWide();
+#else
+    struct timespec t;if(clock_gettime(CLOCK_MONOTONIC,&t))return 0;
+    return (uint64_t)t.tv_sec*1000000+(uint64_t)t.tv_nsec/1000;
+#endif
+}
 int vto_vfs_last_io(void){return last_io;}
 static int path_valid(const char *p){
     if(!p||!*p||strlen(p)>=PCAP||strchr(p,'\\')||strstr(p,"/../")||strstr(p,"/./")||strstr(p,"//"))return 0;
@@ -37,7 +47,7 @@ static int writable(const char *p){return !strcmp(p,stage_path)||!strcmp(p,journ
 int vto_vfs_scope(const char *root,const char *stage){
     if(opened||!path_valid(root)||!path_valid(stage))return 0;
     size_t n=strlen(root);if(strncmp(stage,root,n)||stage[n]!='/'||strncmp(stage+n,"/index/",7)||!strstr(stage,"/.pending-")||strlen(stage)+8>=PCAP)return 0;
-    strcpy(root_path,root);strcpy(stage_path,stage);snprintf(journal_path,sizeof(journal_path),"%s-journal",stage);last_io=0;return 1;
+    strcpy(root_path,root);strcpy(stage_path,stage);snprintf(journal_path,sizeof(journal_path),"%s-journal",stage);last_io=0;memset(&stats,0,sizeof(stats));return 1;
 }
 /* Native operations record the raw platform error for the import dialog. */
 static int fail(int raw,int rc){last_io=raw;return rc;}
@@ -72,6 +82,7 @@ static int read_file(sqlite3_file *f,void *buf,int n,sqlite3_int64 off){VFile *v
 #else
         r=(int)read(v->fd,(char*)buf+done,(size_t)(n-done));if(r<0)r=-errno;
 #endif
+        stats.read_calls++;if(r>0)stats.read_bytes+=(uint64_t)r;
         if(r<0)return fail(r,SQLITE_IOERR_READ);
         if(!r){memset((char*)buf+done,0,(size_t)(n-done));return SQLITE_IOERR_SHORT_READ;}
         done+=r;
@@ -84,6 +95,7 @@ static int write_file(sqlite3_file *f,const void *buf,int n,sqlite3_int64 off){V
 #else
         r=(int)write(v->fd,(const char*)buf+done,(size_t)(n-done));if(r<0)r=-errno;
 #endif
+        stats.write_calls++;if(r>0)stats.write_bytes+=(uint64_t)r;
         if(r<=0)return fail(r,SQLITE_IOERR_WRITE);
         done+=r;
     }return SQLITE_OK;
@@ -96,13 +108,33 @@ static int truncate_file(sqlite3_file *f,sqlite3_int64 n){VFile *v=(VFile*)f;int
 #endif
     return r<0?fail(r,SQLITE_IOERR_TRUNCATE):SQLITE_OK;
 }
-static int sync_file(sqlite3_file *f,int flags){VFile *v=(VFile*)f;int r;(void)flags;
+static int sync_file(sqlite3_file *f,int flags){VFile *v=(VFile*)f;int r;(void)flags;uint64_t t=vto_vfs_now_us();
 #ifdef VTO_VITA
     r=sceIoSyncByFd(v->fd,0);
 #else
     r=fsync(v->fd);if(r<0)r=-errno;
 #endif
+    stats.sync_calls++;stats.sync_us+=vto_vfs_now_us()-t;
     return r<0?fail(r,SQLITE_IOERR_FSYNC):SQLITE_OK;
+}
+/* Fast mode is disposable until a complete commit, explicit flush and
+ * read-only verification. Never open or sync a source via this function. */
+int vto_vfs_flush_stage(void){
+    if(opened||!stage_path[0]||file_kind(stage_path)!=1)return 0;
+    VFile f={0};
+#ifdef VTO_VITA
+    f.fd=sceIoOpen(stage_path,SCE_O_RDWR,0);
+#else
+    f.fd=open(stage_path,O_RDWR);if(f.fd<0)f.fd=-errno;
+#endif
+    if(f.fd<0){last_io=f.fd;return 0;}
+    int ok=sync_file(&f.base,0)==SQLITE_OK;
+#ifdef VTO_VITA
+    int r=sceIoClose(f.fd);
+#else
+    int r=close(f.fd);if(r<0)r=-errno;
+#endif
+    if(r<0){last_io=r;ok=0;}return ok;
 }
 static int size_file(sqlite3_file *f,sqlite3_int64 *out){VFile *v=(VFile*)f;int r;
 #ifdef VTO_VITA

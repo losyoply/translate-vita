@@ -311,13 +311,17 @@ static void draw_offline(void){
             box(510,364,330,52,0xff946b2d);center(510,364,330,52,ml_of_confirm,white);
         }else{
             Label title=s==VOU_JOB_OK?ml_of_success:s==VOU_JOB_FAIL?ml_of_fail:s==VOU_JOB_CANCEL?ml_of_cancelled:s==VOU_JOB_COMMIT?ml_of_commit:ml_of_work;
-            bitmap(120,140,title,white);bitmap(120,198,ml_of_rows,muted);snprintf(line,sizeof(line),"%u",vou_job_rows(&import_job));txt(380,198,420,line,white);
-            txt(120,238,710,import_job.title,muted);bitmap(120,273,ml_of_keep,muted);
+            unsigned rows=vou_job_rows(&import_job),total=__atomic_load_n(&import_job.total,__ATOMIC_RELAXED);
+            unsigned sec=import_running()?(unsigned)((sceKernelGetSystemTimeWide()-import_job.token)/1000000):import_job.elapsed_ms/1000;
+            bitmap(120,140,title,white);bitmap(120,198,ml_of_rows,muted);
+            if(total)snprintf(line,sizeof(line),"%u/%u (%u%%)",rows,total,(unsigned)((uint64_t)rows*100/total));else snprintf(line,sizeof(line),"%u",rows);
+            txt(380,198,450,line,white);
+            snprintf(line,sizeof(line),"%s   %02u:%02u",import_job.title,sec/60,sec%60);txt(120,238,710,line,muted);bitmap(120,273,ml_of_keep,muted);
             if(import_running()){
-                box(120,313,720,12,0xff51483e);box(120+(int)(import_tick%13)*48,313,144,12,accent);
+                box(120,313,720,12,0xff51483e);if(total){unsigned w=(unsigned)((uint64_t)rows*720/total);if(w)box(120,313,w>720?720:(int)w,12,accent);}else box(120+(int)(import_tick%13)*48,313,144,12,accent);
                 if(s==VOU_JOB_WORK){box(510,364,330,52,0xff66574a);center(510,364,330,52,__atomic_load_n(&import_job.cancel,__ATOMIC_ACQUIRE)?ml_of_cancel_pending:ml_of_cancel,white);}
             }else{
-                if(s==VOU_JOB_OK)bitmap(120,313,ml_of_not_active,muted);
+                if(s==VOU_JOB_OK){bitmap(120,313,ml_of_not_active,muted);snprintf(line,sizeof(line),"R %llu W %llu S %llu RAM %llu KiB",(unsigned long long)import_job.read_calls,(unsigned long long)import_job.write_calls,(unsigned long long)import_job.sync_calls,(unsigned long long)(import_job.peak_bytes/1024));txt(120,338,720,line,muted);}
                 else if(s==VOU_JOB_FAIL){snprintf(line,sizeof(line),"Error %d / %08X",import_job.result,(unsigned)import_job.detail);txt(120,310,710,line,white);}
                 box(510,364,330,52,0xff66574a);center(510,364,330,52,ml_of_close,white);
             }

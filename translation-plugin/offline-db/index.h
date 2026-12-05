@@ -11,7 +11,8 @@
 typedef enum { VTO_ERROR=-1,VTO_INVALID=-2,VTO_EXISTS=-3,VTO_LIMIT=-4,VTO_CANCELLED=-5,
                VTO_MISS=0,VTO_EXACT=1,VTO_AMBIGUOUS=2 } VtoResult;
 typedef int (*VtoProgress)(void *,uint32_t);
-typedef struct {sqlite3 *db;sqlite3_stmt *lookup,*insert,*conflict;unsigned writing;uint32_t rows;VtoProgress progress;void *progress_ctx;} VtoIndex;
+typedef void (*VtoTotal)(void *,uint32_t);
+typedef struct {sqlite3 *db;sqlite3_stmt *lookup,*insert,*conflict;unsigned writing;uint32_t rows;VtoProgress progress;void *progress_ctx;VtoTotal total;} VtoIndex;
 /* Create a NEW staging file exclusively. Commit is required before use;
  * the caller must publish the file only on success, and keep the source. */
 int vto_create(VtoIndex *,const char *path,const char *title);
