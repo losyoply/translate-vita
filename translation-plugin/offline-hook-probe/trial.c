@@ -21,6 +21,12 @@
 #include "../native-capture/render_guard.h"
 #include "../native-capture/capture_protocol.h"
 #include "trial_paint.h"
+#ifdef VTC_TRIAL_LOOKUP
+#include "../offline-db/game_lookup.h"
+#include "../offline-manager/offline_ui.h"
+static VtoGameLookup lookup={.heap_id=-1};
+static char decoded[VTC_CAPTURE_TEXT_CAP];
+#endif
 
 /* This file is optional and explicitly provisioned after build inspection.
  * No automatic self-pinning or extra installer is needed. */
@@ -194,6 +200,16 @@ static void publish(unsigned state){
         p=0;vtc_trial_put(local.line[6],&p,"APP0 RC ");vtc_trial_hex(local.line[6],&p,(uint32_t)sfo_rc,8);
         p=0;vtc_trial_put(local.line[7],&p,"MODULE ");vtc_trial_put(local.line[7],&p,module_path);
     }
+#ifdef VTC_TRIAL_LOOKUP
+    if(state==VTC_TRIAL_HOOKED){
+        static const char *names[]={"IDLE","NO SELECTION","OPEN DENIED","ENGINE ERROR","READY","LOW MEMORY","DB ERROR"};
+        size_t p=0;memset(local.line[5],0,5*VTC_TRIAL_COLS);
+        vtc_trial_put(local.line[5],&p,"LOOKUP ");vtc_trial_put(local.line[5],&p,lookup.state<=VTO_GAME_DB_ERROR?names[lookup.state]:"UNKNOWN");vtc_trial_put(local.line[5],&p," RC ");vtc_trial_hex(local.line[5],&p,(uint32_t)lookup.detail,8);
+        p=0;vtc_trial_put(local.line[6],&p,"SLOTS ");vtc_trial_hex(local.line[6],&p,(uint32_t)lookup.slot_a,8);vtc_trial_put(local.line[6],&p," / ");vtc_trial_hex(local.line[6],&p,(uint32_t)lookup.slot_b,8);
+        p=0;vtc_trial_put(local.line[7],&p,"PACK ");vtc_trial_put(local.line[7],&p,lookup.pack);vtc_trial_put(local.line[7],&p," Q ");vtc_trial_hex(local.line[7],&p,lookup.queries,8);
+        if(lookup.session.available){VtoReply *r=&lookup.session.shown;p=0;vtc_trial_put(local.line[8],&p,"RESULT ");vtc_trial_hex(local.line[8],&p,(uint32_t)r->status,8);vtc_trial_put(local.line[8],&p," BYTES ");vtc_trial_hex(local.line[8],&p,r->length,4);p=0;for(unsigned i=0;i<r->length&&i<24;i++)vtc_trial_hex(local.line[9],&p,(unsigned char)r->text[i],2);}
+    }
+#endif
     if(lock(&view_lock)){view=local;put(&view_lock,0);}
 }
 static int run(SceSize argc,void *args){
@@ -208,19 +224,38 @@ static int run(SceSize argc,void *args){
         /* Never activate the text site before the status path has successfully
          * drawn multiple frames. The unpinned build cannot reach READY. */
         if(state==VTC_TRIAL_START&&get(&paints)>=3){state=preflight();ready_at=get(&paints);}
-        else if(state==VTC_TRIAL_READY&&get(&paints)-ready_at>=3)state=install_site();
+        else if(state==VTC_TRIAL_READY&&get(&paints)-ready_at>=3){state=install_site();
+#ifdef VTC_TRIAL_LOOKUP
+            if(state==VTC_TRIAL_HOOKED)vto_game_open(&lookup,VOU_ROOT,"PCSG01157",1);
+#endif
+        }
+#ifdef VTC_TRIAL_LOOKUP
+        if(state==VTC_TRIAL_HOOKED&&lookup.state==VTO_GAME_READY){size_t n=vtc_capture_poll(&capture,decoded,sizeof(decoded));if(n)vto_game_line(&lookup,decoded,n);}
+#endif
         if(state==VTC_TRIAL_HOOKED&&++ticks%10==0&&!vtc_fits(free_user(),0)){
             put(&live,0);state=VTC_TRIAL_LOW_MEMORY;
+#ifdef VTC_TRIAL_LOOKUP
+            vto_game_close(&lookup);
+#endif
         }
         publish(state);sceKernelDelayThread(100000);
     }
+    #ifdef VTC_TRIAL_LOOKUP
+    vto_game_close(&lookup);
+    #endif
     return 0;
 }
 int module_start(SceSize argc,const void *args){
     (void)argc;(void)args;char title[16]={0};
     if(!VJO_IMPORT_READY(sceAppMgrAppParamGetString)||sceAppMgrAppParamGetString(sceKernelGetProcessId(),12,title,sizeof(title))<0||strcmp(title,"PCSG01157")||!vtc_fits(free_user(),32*1024))return SCE_KERNEL_START_NO_RESIDENT;
     vtc_trial_view(&view,VTC_TRIAL_START,0,0,NULL,0,0,0,NULL,0);put(&running,1);
-    worker=sceKernelCreateThread("vtTrial",run,0x10000100,32*1024,0,0,0);
+    worker=sceKernelCreateThread("vtTrial",run,0x10000100,
+#ifdef VTC_TRIAL_LOOKUP
+        96*1024,
+#else
+        32*1024,
+#endif
+        0,0,0);
     if(worker<0)return SCE_KERNEL_START_NO_RESIDENT;
     if(sceKernelStartThread(worker,0,0)<0){sceKernelDeleteThread(worker);worker=-1;return SCE_KERNEL_START_NO_RESIDENT;}
     return SCE_KERNEL_START_SUCCESS;
