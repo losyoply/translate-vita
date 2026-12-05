@@ -13,6 +13,9 @@
 #include "capture_core.h"
 #include "trial_status.h"
 #include "trial_version.h"
+#ifdef VTC_TRIAL_LOCAL_PIN_101
+#include "trial_pin_101.h"
+#endif
 #include "sfo.h"
 #include "vjo_import.h"
 #include "../native-capture/render_guard.h"
@@ -22,11 +25,13 @@
 /* This file is optional and explicitly provisioned after build inspection.
  * No automatic self-pinning or extra installer is needed. */
 #define PIN_PATH "ux0:data/vitatranslate_offline_trial.pin"
+#ifndef VTC_TRIAL_LOCAL_PIN_101
 static VtcTrialPin pin;
+#endif
 static VtcOfflineCapture capture;
 static uint8_t sfo_bytes[8192];
 static VtcTrialView view;
-static uint32_t running, live, display_live, callbacks, drawing, view_lock, paints;
+static uint32_t running, live, display_live, callbacks, drawing, view_lock, paints, site_calls;
 static SceUID worker=-1, display_uid=-1, site_uid=-1;
 static tai_hook_ref_t display_ref, site_ref;
 static VtcFrameGate frame_gate;
@@ -69,7 +74,10 @@ uintptr_t vjo_hooks_observe(unsigned slot,uint32_t *frame){
     const struct _tai_hook_user *cur=(const struct _tai_hook_user*)site_ref;
     const struct _tai_hook_user *next=(const struct _tai_hook_user*)cur->next;
     uintptr_t cont=(uintptr_t)(next?next->func:cur->old);
-    if(slot==0&&get(&live)){frame[15]=seg_base+offset;vtc_capture_hit(&capture,frame,read_game,NULL);}
+    if(slot==0&&get(&live)){
+        __atomic_add_fetch(&site_calls,1,__ATOMIC_RELAXED);
+        frame[15]=seg_base+offset;vtc_capture_hit(&capture,frame,read_game,NULL);
+    }
     leave();return cont;
 }
 
@@ -102,6 +110,7 @@ static int display_submit(const SceDisplayFrameBuf *f,SceDisplaySetBufSync sync)
     leave();return rc;
 }
 
+#ifndef VTC_TRIAL_LOCAL_PIN_101
 static int load_pin(void){
     uint8_t b[VTC_TRIAL_PIN_BYTES+1];memset(&pin,0,sizeof(pin));
     int fd=sceIoOpen(PIN_PATH,SCE_O_RDONLY,0);if(fd<0)return fd;
@@ -116,6 +125,7 @@ static int load_pin(void){
     int rc=sceIoClose(fd);if(rc<0)return rc;
     return vtc_trial_pin_parse(&pin,b,used)?0:-1;
 }
+#endif
 
 static int read_version(const char *path){
     char title[16]={0},version[16]={0};
@@ -149,12 +159,21 @@ static unsigned preflight(void){
     memcpy(signature,(const void*)(uintptr_t)(seg_base+offset),16);
     detail=vtc_probe_check(capture.site,(const uint8_t*)(uintptr_t)seg_base,seg_base,seg_size,&offset,&thumb);
     if(detail!=VJO_PLACE_OK)return VTC_TRIAL_PLACEMENT;
+#ifdef VTC_TRIAL_LOCAL_PIN_101
+    /* The in-game sandbox refused the data-directory pin read. Only this
+     * explicit local build opts in to the manually reviewed immutable pin. */
+    return vtc_trial_gate_101(m.path,nid,offset,signature,thumb);
+#else
     detail=load_pin();
     return vtc_trial_pin_gate(&pin,nid,offset,signature);
+#endif
 }
 static unsigned install_site(void){
     if(!get(&running)||!vtc_fits(free_user(),0))return VTC_TRIAL_LOW_MEMORY;
     if(readable(seg_base+offset,16)!=16||memcmp(signature,(const void*)(uintptr_t)(seg_base+offset),16))return VTC_TRIAL_PIN_MISMATCH;
+#ifdef VTC_TRIAL_LOCAL_PIN_101
+    if(vtc_trial_gate_101(module_path,nid,offset,signature,thumb)!=VTC_TRIAL_READY)return VTC_TRIAL_PIN_MISMATCH;
+#endif
     if(!VJO_IMPORT_READY(taiHookFunctionOffsetForUser)){detail=-1;return VTC_TRIAL_HOOK_FAILED;}
     site_uid=taiHookFunctionOffset(&site_ref,main_tai.modid,0,offset,thumb,(const void*)vjo_hooks_observer_0);
     if(site_uid<0){detail=site_uid;return VTC_TRIAL_HOOK_FAILED;}
@@ -165,6 +184,10 @@ static void publish(unsigned state){
     if(vjo_stream_read(&capture.slot,1,0,&s))last=s;
     VtcTrialView local;vtc_trial_view(&local,state,nid,offset,signature,detail,last.hits,last.seq,last.raw,last.n);
     vtc_trial_version(&local,app_ver);
+    if(state==VTC_TRIAL_HOOKED){
+        size_t p=0;vtc_trial_put(local.line[0],&p,"VT OFFLINE TRIAL / CALLS ");
+        vtc_trial_hex(local.line[0],&p,get(&site_calls),8);
+    }
     if(!last.n){
         size_t p=0;vtc_trial_put(local.line[5],&p,"SRC ");vtc_trial_put(local.line[5],&p,vtc_trial_ver_source(ver_source));
         vtc_trial_put(local.line[5],&p," / CANDIDATE 01.01");
