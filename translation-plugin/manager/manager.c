@@ -20,7 +20,6 @@
 #include "config_edit.h"
 #include "manager_labels.h"
 #include "admin_client.h"
-#include "offline_ui.h"
 #ifdef PSV_DESKTOP
 #include "../native-capture/network_config.h"
 #endif
@@ -51,30 +50,6 @@ static int api_page,api_valid,api_confirm,api_busy,admin_action;
 static unsigned pool_selected;
 static const Label *api_message=&ml_api_idle;
 static unsigned confirm_button=SCE_CTRL_CIRCLE,back_button=SCE_CTRL_CROSS;
-typedef struct {char name[VOU_FILE_NAME];uint64_t bytes;unsigned kind;} OfflineFile;
-static OfflineFile offline_files[VOU_FILE_MAX];
-static VouState offline;
-static unsigned offline_count;
-static int offline_page,offline_scan_rc,offline_truncated;
-
-static void scan_offline(void){
-    vou_rescan(&offline);offline_count=0;offline_truncated=0;offline_scan_rc=0;
-    SceUID d=sceIoDopen(VOU_IMPORT_DIR);
-    if(d<0){offline_scan_rc=d;return;}
-    SceIoDirent e;int r;
-    for(;;){
-        memset(&e,0,sizeof(e));r=sceIoDread(d,&e);if(r<=0)break;
-        if(!SCE_S_ISREG(e.d_stat.st_mode)||!memchr(e.d_name,0,sizeof(e.d_name)))continue;
-        unsigned kind=vou_file_kind(e.d_name);if(!kind){if(strlen(e.d_name)>=VOU_FILE_NAME)offline_truncated=1;continue;}
-        if(offline_count==VOU_FILE_MAX){offline_truncated=1;continue;}
-        OfflineFile *f=&offline_files[offline_count++];
-        memcpy(f->name,e.d_name,strlen(e.d_name)+1);f->bytes=(uint64_t)e.d_stat.st_size;f->kind=kind;
-    }
-    sceIoDclose(d);offline_scan_rc=r<0?r:0;
-    if(r<0){offline_count=0;return;}
-    for(unsigned i=1;i<offline_count;i++)for(unsigned j=i;j&&strcmp(offline_files[j-1].name,offline_files[j].name)>0;j--){OfflineFile t=offline_files[j];offline_files[j]=offline_files[j-1];offline_files[j-1]=t;}
-}
-static void enter_offline(void){offline_page=1;vou_page(&offline,VOU_HOME);if(!offline_count)scan_offline();}
 
 static void init_buttons(void){
     SceAppUtilInitParam init={0};SceAppUtilBootParam boot={0};
@@ -91,13 +66,7 @@ static void init_buttons(void){
     if(!loaded)sceSysmoduleUnloadModule(SCE_SYSMODULE_APPUTIL);
 }
 
-static void enter_api(void){
-#ifdef VTC_OFFLINE_UI_PREVIEW
-    return; /* preview never requests a desktop connection */
-#else
-    api_page=1;api_confirm=0;api_valid=0;admin_action=1;api_busy=1;
-#endif
-}
+static void enter_api(void){api_page=1;api_confirm=0;api_valid=0;admin_action=1;api_busy=1;}
 static void enter_pool(void){api_page=3;pool_selected=0;api_confirm=0;admin_action=1;api_busy=1;}
 static void pool_use(void){if(api_valid&&pool_selected>0&&pool_selected<quota.count){admin_action=3;api_busy=1;}}
 static void pool_delete(void){if(api_valid&&pool_selected>0&&pool_selected<quota.count)api_confirm=2;}
@@ -314,10 +283,6 @@ done:
 #endif
 static void refresh(void){
     can_write=dirty=confirm=0;config=0;io_detail[0]=0;scan();
-    offline.game=VOU_NONE;offline.gcursor=offline.gfirst=0;
-#ifdef VTC_OFFLINE_UI_PREVIEW
-    status=&ml_of_exit_preview;return;
-#endif
 #ifdef PSV_DESKTOP
     if(deploy_payload()<0){status=&ml_st_payload;return;}
 #endif
@@ -449,123 +414,11 @@ static void api_pad(unsigned press){
         return;
     }
 }
-static void offline_button(int x,int w,Label label,int active){
-    box(x,440,w,48,active?0xff695132:0xff39332b);center(x,440,w,48,label,active?0xffffffff:0xff968a7c);
-}
-static void offline_file_size(char *s,size_t cap,uint64_t n){
-    unsigned long long kib=(unsigned long long)(n/1024u);
-    if(kib>=1024)snprintf(s,cap,"%llu.%02llu MiB",kib/1024,(kib%1024)*100/1024);
-    else snprintf(s,cap,"%llu KiB",kib);
-}
-static void draw_offline(void){
-    const uint32_t white=0xfff7f7f7,muted=0xffd9cbb0,accent=0xff9cd4ec;
-    box(0,0,W,H,0xff201710);box(0,0,W,76,0xff37291b);
-    bitmap(24,10,ml_of_heading,white);bitmap(24,49,ml_of_preview,muted);
-    Label tabs[]={ml_of_home,ml_of_games,ml_of_packs,ml_of_subtitle};
-    for(unsigned i=0;i<VOU_PAGE_COUNT;i++){
-        int x=24+(int)i*228;box(x,80,220,44,i==offline.page?0xff695132:0xff332a22);
-        center(x,80,220,44,tabs[i],i==offline.page?white:muted);
-        if(i==offline.page)box(x,120,220,4,accent);
-    }
-    const Label *note=&ml_of_bind_wait;
-    Label action=ml_of_choose,prev=ml_prev,next=ml_next;
-    int page_buttons=0,scan_button=0,select_button=1;
-    char line[100];
-    if(offline.page==VOU_HOME){
-        box(24,140,912,74,0xff332a22);bitmap(42,152,ml_of_game,muted);
-        if(offline.game<count){txt(240,150,660,names[offline.game],white);txt(240,177,180,games[offline.game].id,muted);bitmap(450,177,!strcmp(games[offline.game].id,"PCSG01157")?ml_of_hook_ok:ml_of_hook_unknown,accent);}
-        else bitmap(240,166,ml_of_none,muted);
-        box(24,224,912,74,0xff332a22);bitmap(42,237,ml_of_pack,muted);
-        if(offline.file<offline_count){OfflineFile *f=&offline_files[offline.file];txt(240,234,668,f->name,white);offline_file_size(line,sizeof(line),f->bytes);txt(240,262,240,line,muted);}
-        else bitmap(240,251,ml_of_none,muted);
-        box(24,308,912,72,0xff332a22);bitmap(42,320,ml_of_hook,white);bitmap(240,320,ml_of_ready,muted);bitmap(42,351,ml_of_home_note,muted);
-        action=ml_of_go_games;
-    }else if(offline.page==VOU_GAMES){
-        bitmap(24,130,ml_of_game,muted);snprintf(line,sizeof(line),"%u",count);txt(842,129,90,line,muted);
-        if(!count)bitmap(30,178,ml_no_games,muted);
-        for(unsigned row=0;row<VOU_ROWS&&offline.gfirst+row<count;row++){
-            unsigned i=offline.gfirst+row;int y=152+(int)row*58;
-            box(24,y,912,54,i==offline.gcursor?0xff554235:0xff332a22);
-            txt(42,y+3,650,names[i],white);txt(42,y+28,180,games[i].id,muted);
-            bitmap(240,y+29,!strcmp(games[i].id,"PCSG01157")?ml_of_hook_ok:ml_of_hook_unknown,accent);
-            if(i==offline.game)center(790,y+5,130,44,ml_of_selected,accent);
-        }
-        page_buttons=count>VOU_ROWS;select_button=count>0;
-    }else if(offline.page==VOU_PACKS){
-        bitmap(24,130,ml_of_source,muted);snprintf(line,sizeof(line),"%u%s",offline_count,offline_truncated?"+":"");txt(840,129,90,line,muted);
-        if(!offline_count){
-            bitmap(32,170,offline_scan_rc==ENOENT_VITA?ml_of_dir_missing:offline_scan_rc<0?ml_of_dir_error:ml_of_no_files,muted);
-            txt(32,212,900,VOU_IMPORT_DIR,white);
-            if(offline_scan_rc<0){snprintf(line,sizeof(line),"I/O %08X",(unsigned)offline_scan_rc);txt(32,246,800,line,muted);}
-        }
-        for(unsigned row=0;row<VOU_ROWS&&offline.ffirst+row<offline_count;row++){
-            unsigned i=offline.ffirst+row;OfflineFile *f=&offline_files[i];int y=152+(int)row*58;
-            box(24,y,912,54,i==offline.fcursor?0xff554235:0xff332a22);txt(42,y+3,690,f->name,white);
-            offline_file_size(line,sizeof(line),f->bytes);txt(42,y+28,180,line,muted);txt(246,y+28,200,f->kind==VOU_JSON?"JSON":"SQLite",accent);
-            if(i==offline.file)center(790,y+5,130,44,ml_of_selected,accent);
-        }
-        if(offline_truncated)bitmap(24,388,ml_of_scan_limit,muted);
-        page_buttons=offline_count>VOU_ROWS;scan_button=1;select_button=offline_count>0;note=&ml_of_import_wait;
-    }else{
-        box(24,148,912,70,0xff332a22);bitmap(42,171,ml_of_trigger,muted);
-        for(unsigned i=0;i<VOU_TRIGGER_COUNT;i++){
-            Label l=i==VOU_AUTO?ml_of_auto:i==VOU_MANUAL?ml_of_manual:ml_of_pause;int x=394+(int)i*174;
-            box(x,160,160,46,i==offline.trigger?0xff695132:0xff40352d);center(x,160,160,46,l,white);
-        }
-        box(24,228,912,60,0xff332a22);bitmap(42,246,ml_of_size,muted);snprintf(line,sizeof(line),"%u px",offline.font);txt(400,246,180,line,white);
-        box(24,300,912,84,0xff101010);center(24,300,912,84,*ml_of_samples[(offline.font-16)/2],white);
-        prev=ml_of_minus;next=ml_of_plus;action=ml_of_change;page_buttons=1;note=&ml_of_sub_wait;
-    }
-    bitmap(24,410,ml_of_nav,muted);
-    offline_button(24,168,ml_return,1);offline_button(208,112,prev,page_buttons);offline_button(328,112,next,page_buttons);
-    offline_button(456,216,ml_of_scan,scan_button);offline_button(688,248,action,select_button);
-    bitmap(24,504,*note,muted);
-}
-static void offline_select(void){
-    if(offline.page==VOU_HOME)vou_page(&offline,VOU_GAMES);
-    else vou_select(&offline,count,offline_count);
-}
-static void offline_step(int delta){
-    if(offline.page==VOU_SUBTITLE)vou_font(&offline,delta<0?-2:2);
-    else vou_move(&offline,count,offline_count,delta*(int)VOU_ROWS);
-}
-static void offline_tap(int x,int y){
-    int tab=vou_tab_at(x,y);if(tab>=0){vou_page(&offline,(unsigned)tab);return;}
-    int row=vou_row_at(x,y);
-    if(row>=0&&(offline.page==VOU_GAMES||offline.page==VOU_PACKS)){
-        unsigned i=(offline.page==VOU_GAMES?offline.gfirst:offline.ffirst)+(unsigned)row;
-        if(offline.page==VOU_GAMES&&i<count){offline.gcursor=i;offline_select();}
-        else if(offline.page==VOU_PACKS&&i<offline_count){offline.fcursor=i;offline_select();}
-        return;
-    }
-    if(offline.page==VOU_SUBTITLE&&y>=160&&y<206&&x>=394&&x<902){unsigned i=(unsigned)(x-394)/174;if(i<VOU_TRIGGER_COUNT&&(x-394)%174<160)offline.trigger=i;return;}
-    switch(vou_footer_at(x,y)){
-    case VOU_BACK:offline_page=0;break;
-    case VOU_PREV:offline_step(-1);break;
-    case VOU_NEXT:offline_step(1);break;
-    case VOU_RESCAN:if(offline.page==VOU_PACKS)scan_offline();break;
-    case VOU_SELECT:offline_select();break;
-    default:break;
-    }
-}
-static void offline_pad(unsigned press){
-    if(press&back_button){offline_page=0;return;}
-    if(press&SCE_CTRL_L1)vou_tab(&offline,-1);
-    else if(press&SCE_CTRL_R1)vou_tab(&offline,1);
-    else if(press&SCE_CTRL_UP)vou_move(&offline,count,offline_count,-1);
-    else if(press&SCE_CTRL_DOWN)vou_move(&offline,count,offline_count,1);
-    else if(press&SCE_CTRL_LEFT)offline_step(-1);
-    else if(press&SCE_CTRL_RIGHT)offline_step(1);
-    else if(press&SCE_CTRL_TRIANGLE){if(offline.page==VOU_PACKS)scan_offline();}
-    else if(press&confirm_button)offline_select();
-}
 static void draw(void){
-    if(offline_page){draw_offline();return;}
     if(api_page){draw_api();return;}
     box(0,0,W,H,0xff201710);box(0,0,W,86,0xff37291b);
     bitmap(30,10,ml_heading,0xfff7f7f7);
     bitmap(30,50,ml_subheading,0xffcbbca8);
-    box(686,16,250,54,0xff695132);center(686,16,250,54,ml_offline,0xffffffff);
     unsigned enabled=0;for(unsigned i=0;i<count;i++)enabled+=!!games[i].enabled;
     char line[100];snprintf(line,sizeof(line),"%u / %u%s",enabled,count,truncated?"+":"");
     bitmap(30,94,ml_enabled_count,0xffd9cbb0);
@@ -598,10 +451,8 @@ static void draw(void){
     }
 }
 static void tap(int x,int y){
-    if(offline_page){offline_tap(x,y);return;}
     if(api_page){api_tap(x,y);return;}
     if(confirm){if(y>=324&&y<378){if(x>=540&&x<800)apply();else if(x>=160&&x<420)confirm=0;}return;}
-    if(x>=686&&x<936&&y>=16&&y<70){enter_offline();return;}
     if(y>=128&&y<428){unsigned i=first+(unsigned)(y-128)/60;if(i<count){select_row((int)i);choose(i);}return;}
     if(y>=436&&y<488){
         if(x>=24&&x<234){if(dirty&&can_write)status=&ml_st_pending;else refresh();}
@@ -614,17 +465,12 @@ int main(void){
     SceUID mem=sceKernelAllocMemBlock("vtManagerFB",SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW,4*1024*1024,0);
     if(mem<0||sceKernelGetMemBlockBase(mem,(void**)&fb)<0)return 1;
     init_font();if(!font){sceKernelFreeMemBlock(mem);return 2;}
-    init_buttons();vou_init(&offline);refresh();
-#ifdef VTC_OFFLINE_UI_PREVIEW
-    enter_offline();
-#endif
-    sceTouchSetSamplingState(SCE_TOUCH_PORT_FRONT,SCE_TOUCH_SAMPLING_STATE_START);
+    init_buttons();refresh();sceTouchSetSamplingState(SCE_TOUCH_PORT_FRONT,SCE_TOUCH_SAMPLING_STATE_START);
     unsigned old=0;int was_touch=0,tx=0,ty=0,done=0,redraw=1;
     uint32_t *buffers=fb;unsigned frame=0;
     while(!done){
         SceCtrlData pad={0};sceCtrlPeekBufferPositive(0,&pad,1);unsigned press=pad.buttons&~old;old=pad.buttons;
-        if(offline_page)offline_pad(press);
-        else if(api_page)api_pad(press);
+        if(api_page)api_pad(press);
         else if(confirm){if(press&back_button)confirm=0;else if(press&confirm_button)apply();}
         else{
             if(press&SCE_CTRL_UP)select_row((int)selected-1);
@@ -633,7 +479,6 @@ int main(void){
             if(press&SCE_CTRL_R1)select_row((int)selected+ROWS);
             if((press&confirm_button)&&!(press&back_button))choose(selected);
             if(press&SCE_CTRL_TRIANGLE)enter_api();
-            if(press&SCE_CTRL_SQUARE)enter_offline();
             if(press&SCE_CTRL_START&&dirty&&can_write)confirm=1;
             if(press&back_button)done=1;
         }

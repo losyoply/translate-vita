@@ -9,7 +9,7 @@
 #define VOU_NONE ((unsigned)-1)
 #define VOU_FILE_MAX 128u
 #define VOU_FILE_NAME 256u
-#define VOU_IMPORT_DIR "ux0:data/VitaTranslate/import"
+#define VOU_IMPORT_DIR "ux0:data/VitaTranslateOffline/import"
 enum { VOU_HOME, VOU_GAMES, VOU_PACKS, VOU_SUBTITLE, VOU_PAGE_COUNT };
 enum { VOU_AUTO, VOU_MANUAL, VOU_PAUSE, VOU_TRIGGER_COUNT };
 enum { VOU_EMPTY, VOU_JSON, VOU_SQLITE };
