@@ -1,0 +1,30 @@
+/* GPL-3.0. One immutable-on-use disk index per selected translation file.
+ * Worker/service side only. Never call the DB from a game Hook callback. */
+#ifndef VTO_INDEX_H
+#define VTO_INDEX_H
+#include <stddef.h>
+#include <stdint.h>
+#include "sqlite_abi.h"
+#define VTO_KEY_MAX 1536u
+#define VTO_TEXT_MAX 8192u
+#define VTO_ROW_MAX 1000000u
+#define VTO_CACHE_PAGES 64
+typedef enum { VTO_ERROR=-1,VTO_INVALID=-2,VTO_EXISTS=-3,VTO_LIMIT=-4,
+               VTO_MISS=0,VTO_EXACT=1,VTO_AMBIGUOUS=2 } VtoResult;
+typedef struct {sqlite3 *db;sqlite3_stmt *lookup,*insert,*conflict;unsigned writing;uint32_t rows;} VtoIndex;
+/* Create a NEW staging file exclusively. Commit is required before use;
+ * the caller must publish the file only on success, and keep the source. */
+int vto_create(VtoIndex *,const char *path,const char *title);
+int vto_add(VtoIndex *,const char *key,size_t kn,const char *text,size_t tn);
+int vto_finish(VtoIndex *);
+int vto_open(VtoIndex *,const char *path,const char *title);
+int vto_lookup(VtoIndex *,const char *key,size_t kn,char *out,size_t cap,size_t *n);
+void vto_close(VtoIndex *);
+int vto_utf8(const char *,size_t);
+/* A strict flat UTF-8 JSON object (source -> translation) is the initial
+ * supported format. The original is read only. Call finish only on success. */
+int vto_import_json(VtoIndex *,const char *source);
+/* Explicitly mapped, ordinary SQLite table. No guessing or arbitrary SQL.
+ * The source must be a standalone rollback-journal database, not live WAL. */
+int vto_import_sqlite(VtoIndex *,const char *source,const char *table,const char *key,const char *text);
+#endif
