@@ -25,4 +25,7 @@ int vto_import_json(VtoIndex *,const char *source);
 /* Explicitly mapped, ordinary SQLite table. No guessing or arbitrary SQL.
  * The source must be a standalone rollback-journal database, not live WAL. */
 int vto_import_sqlite(VtoIndex *,const char *source,const char *table,const char *key,const char *text);
+/* Observed LunaTranslator/Flamecho export: artificialtrans(source,
+ * machineTrans), where machineTrans is {"rengong":"..."}. */
+int vto_import_luna(VtoIndex *,const char *source);
 #endif

@@ -15,6 +15,8 @@ if [[ "${1:-}" == arm ]]; then
 else
   cc -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer "$HERE/utf8.c" "$HERE/index.c" "$HERE/import.c" "$HERE/test_index.c" -lsqlite3 -o "$OUT/test_index"
   "$OUT/test_index"
+  cc -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer "$HERE/utf8.c" "$HERE/index.c" "$HERE/import.c" "$HERE/test_luna.c" -lsqlite3 -o "$OUT/test_luna"
+  "$OUT/test_luna"
   cc -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer "$HERE/utf8.c" "$HERE/index.c" "$HERE/service.c" "$HERE/service_worker.c" "$HERE/test_service.c" -lsqlite3 -o "$OUT/test_service"
   "$OUT/test_service"
   if [[ -n "${RUBI_SOURCE:-}" ]]; then
