@@ -11,20 +11,31 @@
 #include <stdio.h>
 #include <stdint.h>
 #include <string.h>
+#ifdef VTC_TRIAL_SETUP
+#include "trial_setup_plan.h"
+#define SETUP_KIND "Trial"
+#define SETUP_PREFIX "vttrial"
+#define PAYLOAD "app0:trial.suprx"
+#define PAYLOAD_MAX (256u*1024u)
+#else
 #include "setup_plan.h"
+#define SETUP_KIND "Probe"
+#define SETUP_PREFIX "vtprobe"
+#define PAYLOAD "app0:probe.suprx"
+#define PAYLOAD_MAX VTC_CONFIG_MAX
+#endif
 #include "manager_labels.h"
 
 extern int taiReloadConfig(void);
 #define CFG "ur0:tai/config.txt"
 #define ALT "ux0:tai/config.txt"
-#define TMP CFG ".vtprobe-new"
-#define OLD CFG ".vtprobe-old"
+#define TMP CFG "." SETUP_PREFIX "-new"
+#define OLD CFG "." SETUP_PREFIX "-old"
 #define MISSING ((int)0x80010002)
-#define PAYLOAD "app0:probe.suprx"
-static char original[VTC_CONFIG_MAX], output[VTC_CONFIG_MAX], verify[VTC_CONFIG_MAX];
-static unsigned char probe[VTC_CONFIG_MAX];
+static char original[VTC_CONFIG_MAX], output[VTC_CONFIG_MAX], verify[PAYLOAD_MAX];
+static unsigned char probe[PAYLOAD_MAX];
 static uint32_t *fb;
-static char result[96] = "Setup v2 ready. No changes made.";
+static char result[96] = SETUP_KIND " setup ready. No changes made.";
 static char io_detail[64];
 
 static int kind(const char *p) {
@@ -88,13 +99,13 @@ static void apply(int enable) {
     int change = vtp_config_plan(original, n, enable, output, sizeof(output), &m);
     if (change < 0) { report("Ambiguous config; no change."); return; }
     if (enable) {
-        if (read_file(PAYLOAD, probe, sizeof(probe), &p) || p == 0) { report("Missing packaged probe; no config change."); return; }
+        if (read_file(PAYLOAD, probe, sizeof(probe), &p) || p == 0) { report("Missing packaged plugin; no config change."); return; }
         int k = kind(VTP_PATH);
-        if (k == 0 && create(VTP_PATH, probe, p)) { report("Probe copy failed; no config change."); return; }
-        if (!match(VTP_PATH, probe, p)) { report("Existing probe differs; no overwrite."); return; }
+        if (k == 0 && create(VTP_PATH, probe, p)) { report("Plugin copy failed; no config change."); return; }
+        if (!match(VTP_PATH, probe, p)) { report("Existing plugin differs; no overwrite."); return; }
     }
     if (!change) { report(taiReloadConfig() < 0 ? "Already configured; reload failed." : "Already configured; reload OK."); return; }
-    char bak[128]; snprintf(bak, sizeof(bak), CFG ".vtprobe-%016llx.bak", (unsigned long long)sceKernelGetSystemTimeWide());
+    char bak[128]; snprintf(bak, sizeof(bak), CFG "." SETUP_PREFIX "-%016llx.bak", (unsigned long long)sceKernelGetSystemTimeWide());
     if (create(bak, original, n)) { report("Backup failed; original config unchanged."); return; }
     if (create(TMP, output, m)) { report("Staging failed; original config unchanged."); return; }
     if (!alt_ok() || !match(CFG, original, n)) { report("Config changed during staging; no replacement."); return; }
@@ -110,7 +121,7 @@ static void apply(int enable) {
     /* A separately verified original backup exists before old is removed. */
     if (!match(bak, original, n) || sceIoRemove(OLD) < 0) { report("Config saved; keep backup, inspect before reboot."); return; }
     if (taiReloadConfig() < 0) { report("Config saved, reload failed; do not launch game yet."); return; }
-    report(enable ? "Probe enabled. Exit, reopen the game." : "Probe disabled. Original plugin entries preserved.");
+    report(enable ? SETUP_KIND " enabled. Exit, reopen the game." : SETUP_KIND " disabled. Original plugin entries preserved.");
 }
 static void line(int x, int y, const char *s, uint32_t color) {
     for (; *s && x + 16 < 960; s++, x += 13) {
@@ -122,10 +133,16 @@ static void line(int x, int y, const char *s, uint32_t color) {
 }
 static void draw(void) {
     for (unsigned i=0; i<960u*544u; i++) fb[i]=0xff201810;
-    line(30,32,"Vita Translate - Offline Hook Probe Setup",0xffffffff);
+    line(30,32,"Vita Translate - Offline Hook " SETUP_KIND " Setup",0xffffffff);
+#ifdef VTC_TRIAL_SETUP
+    line(30,90,"Close the game first. Only PCSG01157 is affected.",0xffb8e6f0);
+    line(30,145,"START : Temporarily switch to offline hook trial",0xffffffff);
+    line(30,185,"SELECT: Restore original desktop translation plugin",0xffffffff);
+#else
     line(30,90,"Only PCSG01157. No game memory patch. No OCR or network.",0xffb8e6f0);
     line(30,145,"START : Enable temporary read-only probe",0xffffffff);
     line(30,185,"SELECT: Disable temporary probe (keep original plugins)",0xffffffff);
+#endif
     line(30,225,"CIRCLE: Exit without further changes",0xffffffff);
     line(30,285,"Backup and verify taiHEN config before any change.",0xffb8e6f0);
     line(30,355,result,0xff9defff);
