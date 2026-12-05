@@ -7,6 +7,9 @@
 #include <stdio.h>
 #include <time.h>
 #include <stdlib.h>
+#ifdef VTO_BROKER_CLIENT
+#include "broker_client.h"
+#endif
 #ifdef VTO_VITA
 #include <psp2/io/fcntl.h>
 #include <psp2/io/stat.h>
@@ -36,7 +39,7 @@ int vto_vfs_last_io(void){return last_io;}
 static int path_valid(const char *p){
     if(!p||!*p||strlen(p)>=PCAP||strchr(p,'\\')||strstr(p,"/../")||strstr(p,"/./")||strstr(p,"//"))return 0;
     size_t n=strlen(p);if(p[n-1]=='/'||(n>=3&&!strcmp(p+n-3,"/.."))||(n>=2&&!strcmp(p+n-2,"/.")))return 0;
-#ifdef VTO_VITA
+#if defined(VTO_VITA)||defined(VTO_BROKER_CLIENT)
     return !strncmp(p,"ux0:",4)&&!strchr(p+4,':');
 #else
     return p[0]=='/';
@@ -56,17 +59,25 @@ int vto_vfs_scope(const char *root,const char *stage){
 /* Native operations record the raw platform error for the import dialog. */
 static int fail(int raw,int rc){last_io=raw;return rc;}
 static int file_kind(const char *p){
+#ifdef VTO_BROKER_CLIENT
+    return vtb_client_matches(p)?1:0;
+#else
 #ifdef VTO_VITA
     SceIoStat st;int r=sceIoGetstat(p,&st);if(r==(int)0x80010002)return 0;if(r<0){last_io=r;return -1;}return SCE_S_ISREG(st.st_mode)?1:-1;
 #else
     struct stat st;if(lstat(p,&st)){if(errno==ENOENT)return 0;last_io=-errno;return -1;}return S_ISREG(st.st_mode)?1:-1;
 #endif
+#endif
 }
 static int close_file(sqlite3_file *f){VFile *v=(VFile*)f;int r;
+#ifdef VTO_BROKER_CLIENT
+    r=0;
+#else
 #ifdef VTO_VITA
     r=sceIoClose(v->fd);
 #else
     r=close(v->fd);if(r<0)r=-errno;
+#endif
 #endif
     if(v->write&&v->main)writer=0;
     opened--;v->base.pMethods=0;return r<0?fail(r,SQLITE_IOERR_CLOSE):SQLITE_OK;
@@ -79,7 +90,14 @@ static int seek(VFile *v,sqlite3_int64 off){
 #endif
     return 1;
 }
-static int read_file(sqlite3_file *f,void *buf,int n,sqlite3_int64 off){VFile *v=(VFile*)f;if(n<0||off<0||!seek(v,off))return SQLITE_IOERR_READ;int done=0;
+static int read_file(sqlite3_file *f,void *buf,int n,sqlite3_int64 off){VFile *v=(VFile*)f;
+#ifdef VTO_BROKER_CLIENT
+    if(n<0||off<0||!vtb_client_matches(v->path))return SQLITE_IOERR_READ;
+    uint32_t size=vtb_client_size();unsigned avail=off<size?size-(uint32_t)off:0;if(avail>(unsigned)n)avail=(unsigned)n;
+    if(avail){int rc=vtb_client_read(buf,avail,(uint32_t)off);stats.read_calls++;if(rc)return fail(rc,SQLITE_IOERR_READ);stats.read_bytes+=avail;}
+    if(avail<(unsigned)n){memset((char*)buf+avail,0,(unsigned)n-avail);return SQLITE_IOERR_SHORT_READ;}return SQLITE_OK;
+#else
+    if(n<0||off<0||!seek(v,off))return SQLITE_IOERR_READ;int done=0;
     while(done<n){int r;
 #ifdef VTO_VITA
         r=sceIoRead(v->fd,(char*)buf+done,n-done);
@@ -91,6 +109,7 @@ static int read_file(sqlite3_file *f,void *buf,int n,sqlite3_int64 off){VFile *v
         if(!r){memset((char*)buf+done,0,(size_t)(n-done));return SQLITE_IOERR_SHORT_READ;}
         done+=r;
     }return SQLITE_OK;
+#endif
 }
 static int write_file(sqlite3_file *f,const void *buf,int n,sqlite3_int64 off){VFile *v=(VFile*)f;if(!v->write||n<0||off<0||!seek(v,off))return SQLITE_IOERR_WRITE;int done=0;
     while(done<n){int r;
@@ -141,6 +160,9 @@ int vto_vfs_flush_stage(void){
     if(r<0){last_io=r;ok=0;}return ok;
 }
 static int size_file(sqlite3_file *f,sqlite3_int64 *out){VFile *v=(VFile*)f;int r;
+#ifdef VTO_BROKER_CLIENT
+    (void)r;if(!vtb_client_matches(v->path))return SQLITE_IOERR_FSTAT;*out=vtb_client_size();return SQLITE_OK;
+#else
 #ifdef VTO_VITA
     SceIoStat st;r=sceIoGetstatByFd(v->fd,&st);
 #else
@@ -148,6 +170,7 @@ static int size_file(sqlite3_file *f,sqlite3_int64 *out){VFile *v=(VFile*)f;int 
 #endif
     if(r<0)return fail(r,SQLITE_IOERR_FSTAT);
     *out=st.st_size;return SQLITE_OK;
+#endif
 }
 /* One SQLite owner thread, one private staging writer. Immutable source
  * and published indexes are read-only. No external concurrent edits or
@@ -157,12 +180,22 @@ static int unlock_file(sqlite3_file *f,int n){((VFile*)f)->lock=n;return SQLITE_
 static int reserved(sqlite3_file *f,int *r){*r=((VFile*)f)->lock>=SQLITE_LOCK_RESERVED;return SQLITE_OK;}
 static int control(sqlite3_file *f,int op,void *p){if(op==SQLITE_FCNTL_LOCKSTATE){*(int*)p=((VFile*)f)->lock;return SQLITE_OK;}return SQLITE_NOTFOUND;}
 static int sector(sqlite3_file *f){(void)f;return 4096;}
-static int characteristics(sqlite3_file *f){(void)f;return 0;}
+static int characteristics(sqlite3_file *f){(void)f;
+#ifdef VTO_BROKER_CLIENT
+    return SQLITE_IOCAP_IMMUTABLE;
+#else
+    return 0;
+#endif
+}
 static const sqlite3_io_methods methods={.iVersion=1,.xClose=close_file,.xRead=read_file,.xWrite=write_file,.xTruncate=truncate_file,.xSync=sync_file,.xFileSize=size_file,.xLock=lock_file,.xUnlock=unlock_file,.xCheckReservedLock=reserved,.xFileControl=control,.xSectorSize=sector,.xDeviceCharacteristics=characteristics};
 static int open_file(sqlite3_vfs *vfs,const char *p,sqlite3_file *f,int flags,int *out){
     (void)vfs;VFile *v=(VFile*)f;memset(v,0,sizeof(*v));
     int main=(flags&SQLITE_OPEN_MAIN_DB)!=0,journal=(flags&SQLITE_OPEN_MAIN_JOURNAL)!=0,wr=(flags&SQLITE_OPEN_READWRITE)!=0;
     if(!allowed(p)||(!main&&!journal)||(wr&&!writable(p))||(journal&&strcmp(p,journal_path))||(wr&&main&&writer)||(flags&SQLITE_OPEN_DELETEONCLOSE))return SQLITE_CANTOPEN;
+#ifdef VTO_BROKER_CLIENT
+    if(wr||!main||opened||!vtb_client_matches(p))return SQLITE_CANTOPEN;
+    v->fd=-1;
+#else
     int k=file_kind(p);if(k<0||(!k&&!(wr&&(flags&SQLITE_OPEN_CREATE)))||(k&&(flags&SQLITE_OPEN_EXCLUSIVE)))return SQLITE_CANTOPEN;
 #ifdef VTO_VITA
     int mode=wr?SCE_O_RDWR:SCE_O_RDONLY;if(!k)mode|=SCE_O_CREAT;
@@ -172,6 +205,7 @@ static int open_file(sqlite3_vfs *vfs,const char *p,sqlite3_file *f,int flags,in
     v->fd=open(p,mode,0600);if(v->fd<0)v->fd=-errno;
 #endif
     if(v->fd<0)return fail(v->fd,SQLITE_CANTOPEN);
+#endif
     strcpy(v->path,p);v->write=wr;v->main=main;v->base.pMethods=&methods;if(wr&&main)writer=1;opened++;
     if(out)*out=flags;
     return SQLITE_OK;

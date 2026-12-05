@@ -17,6 +17,11 @@ if [[ "${VTC_TRIAL_LOOKUP:-0}" == 1 ]]; then
   flags+=(-DVTC_TRIAL_LOOKUP -DVTO_VITA -DVTO_EMBEDDED_SQLITE -I"$SQL")
   lookup_src=("$DB/game_lookup.c" "$DB/index.c" "$DB/utf8.c" "$DB/service.c" "$DB/service_worker.c" "$DB/scoped_vfs.c" "$OUT/sqlite3-lookup.o")
   lookup_lib=(-lSceLibc_stub)
+  if [[ "${VTC_TRIAL_BROKER:-0}" == 1 ]]; then
+    flags+=(-DVTO_BROKER_CLIENT)
+    lookup_src+=("$DB/broker_client.c")
+    lookup_lib+=(-L"${BROKER_STUBS:?}" -lVitaTranslateOfflineBroker_stub)
+  fi
 fi
 arm-vita-eabi-gcc -std=gnu11 -Os -Wall -Wextra -Werror -fno-builtin -fshort-wchar -ffunction-sections -fdata-sections \
   "${flags[@]}" \
