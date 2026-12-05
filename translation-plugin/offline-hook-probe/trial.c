@@ -12,6 +12,7 @@
 #include <taihen.h>
 #include "capture_core.h"
 #include "trial_status.h"
+#include "trial_version.h"
 #include "sfo.h"
 #include "vjo_import.h"
 #include "../native-capture/render_guard.h"
@@ -33,6 +34,9 @@ static uint32_t nid, offset, seg_base, seg_size;
 static int thumb, detail;
 static uint8_t signature[16];
 static char app_ver[16];
+static unsigned ver_source;
+static int sfo_rc;
+static char module_path[64];
 static tai_module_info_t main_tai;
 extern void vjo_hooks_observer_0(void);
 
@@ -113,20 +117,33 @@ static int load_pin(void){
     return vtc_trial_pin_parse(&pin,b,used)?0:-1;
 }
 
-static unsigned preflight(void){
-    char title[16]={0};
-    int fd=sceIoOpen("app0:sce_sys/param.sfo",SCE_O_RDONLY,0);
-    if(fd<0){detail=fd;return VTC_TRIAL_VERSION;}
+static int read_version(const char *path){
+    char title[16]={0},version[16]={0};
+    int fd=sceIoOpen(path,SCE_O_RDONLY,0);
+    if(fd<0)return fd;
     int n=sceIoRead(fd,sfo_bytes,sizeof(sfo_bytes));sceIoClose(fd);
-    /* This device was observed with patch 1.01; refuse base version rather
-     * than guessing when app0's SFO differs from the installed patch. */
-    if(n<=0||(unsigned)n>=sizeof(sfo_bytes)){detail=n;return VTC_TRIAL_VERSION;}
-    if(vjo_sfo_string(sfo_bytes,n,"APP_VER",app_ver,sizeof(app_ver))||vjo_sfo_string(sfo_bytes,n,"TITLE_ID",title,sizeof(title))){detail=-1;return VTC_TRIAL_VERSION;}
-    if(strcmp(app_ver,"01.01")||!vtc_capture_init(&capture,title,app_ver)){detail=-2;return VTC_TRIAL_VERSION;}
+    if(n<=0||(unsigned)n>=sizeof(sfo_bytes))return n<0?n:-1;
+    if(vjo_sfo_string(sfo_bytes,n,"APP_VER",version,sizeof(version))||vjo_sfo_string(sfo_bytes,n,"TITLE_ID",title,sizeof(title))||strcmp(title,"PCSG01157"))return -1;
+    memcpy(app_ver,version,sizeof(app_ver));return 0;
+}
+static unsigned preflight(void){
+    /* AppMgr already verified the process title at module_start. Metadata
+     * access may be denied inside retail games. Keep the installed-version
+     * fallback distinct from runtime identity; do not guess an AppMgr ID. */
+    sfo_rc=read_version("app0:sce_sys/param.sfo");
+    if(sfo_rc<0)sfo_rc=read_version("app0:/sce_sys/param.sfo");
+    if(!sfo_rc)ver_source=VTC_VER_RUNTIME;
+    else if(!read_version("ux0:patch/PCSG01157/sce_sys/param.sfo"))ver_source=VTC_VER_INSTALLED;
+    if(!vtc_trial_candidate(app_ver,ver_source)){detail=-2;return VTC_TRIAL_VERSION;}
+    /* The installed patch was externally observed as 01.01. Inspect ONLY
+     * its known candidate when metadata is unavailable. A matching explicit
+     * build pin remains mandatory before installing a text hook. */
+    if(!vtc_capture_init(&capture,"PCSG01157","01.01")){detail=-2;return VTC_TRIAL_VERSION;}
     SceKernelModuleInfo m={0};m.size=sizeof(m);main_tai.size=sizeof(main_tai);
     if(!VJO_IMPORT_READY(taiGetModuleInfo)||!VJO_IMPORT_READY(sceKernelGetModuleInfo)||taiGetModuleInfo(TAI_MAIN_MODULE,&main_tai)<0||sceKernelGetModuleInfo(main_tai.modid,&m)<0||!m.segments[0].vaddr||!m.segments[0].memsz)return VTC_TRIAL_MODULE;
     unsigned l=sceClibStrnlen(m.path,sizeof(m.path));if(l<10||l==sizeof(m.path)||strcmp(m.path+l-9,"eboot.bin")||(m.path[l-10]!='/'&&m.path[l-10]!=':'))return VTC_TRIAL_MODULE;
     nid=main_tai.module_nid;seg_base=(uint32_t)(uintptr_t)m.segments[0].vaddr;seg_size=m.segments[0].memsz;
+    unsigned copy=l<sizeof(module_path)-1?l:sizeof(module_path)-1;memcpy(module_path,m.path,copy);module_path[copy]=0;
     offset=vjo_luna_offset(capture.site,seg_base,seg_size);
     if(offset==VJO_LUNA_NO_OFFSET||offset>=seg_size||seg_size-offset<16||seg_base>UINT32_MAX-offset||readable(seg_base+offset,16)!=16)return VTC_TRIAL_RANGE;
     memcpy(signature,(const void*)(uintptr_t)(seg_base+offset),16);
@@ -148,6 +165,12 @@ static void publish(unsigned state){
     if(vjo_stream_read(&capture.slot,1,0,&s))last=s;
     VtcTrialView local;vtc_trial_view(&local,state,nid,offset,signature,detail,last.hits,last.seq,last.raw,last.n);
     vtc_trial_version(&local,app_ver);
+    if(!last.n){
+        size_t p=0;vtc_trial_put(local.line[5],&p,"SRC ");vtc_trial_put(local.line[5],&p,vtc_trial_ver_source(ver_source));
+        vtc_trial_put(local.line[5],&p," / CANDIDATE 01.01");
+        p=0;vtc_trial_put(local.line[6],&p,"APP0 RC ");vtc_trial_hex(local.line[6],&p,(uint32_t)sfo_rc,8);
+        p=0;vtc_trial_put(local.line[7],&p,"MODULE ");vtc_trial_put(local.line[7],&p,module_path);
+    }
     if(lock(&view_lock)){view=local;put(&view_lock,0);}
 }
 static int run(SceSize argc,void *args){

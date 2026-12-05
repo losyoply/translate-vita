@@ -1,8 +1,15 @@
 #include <assert.h>
 #include <stdio.h>
 #include "trial_status.h"
+#include "trial_version.h"
 int main(void) {
     VtcTrialView v;
+    assert(vtc_trial_candidate("",VTC_VER_UNKNOWN));
+    assert(vtc_trial_candidate("01.01",VTC_VER_RUNTIME));
+    assert(vtc_trial_candidate("01.01",VTC_VER_INSTALLED));
+    assert(!vtc_trial_candidate("01.00",VTC_VER_RUNTIME));
+    assert(!vtc_trial_candidate("01.00",VTC_VER_INSTALLED));
+    assert(!vtc_trial_candidate(NULL,VTC_VER_RUNTIME));
     VtcTrialPin pin={0x12345678,0x5c980,{0x11,0x22,0x33}};
     uint8_t sig[16];memcpy(sig,pin.sig,16);
     assert(vtc_trial_pin_gate(NULL,pin.nid,pin.offset,sig)==VTC_TRIAL_PIN_REQUIRED);
