@@ -3,7 +3,9 @@
  * in our own user process, after the platform has initialized SQLite. */
 #ifndef VTO_SQLITE_ABI_H
 #define VTO_SQLITE_ABI_H
-#ifdef VTO_VITA
+#if defined(VTO_EMBEDDED_SQLITE)
+#include <sqlite3.h>
+#elif defined(VTO_VITA)
 typedef struct sqlite3 sqlite3;
 typedef struct sqlite3_stmt sqlite3_stmt;
 typedef void (*sqlite3_destructor_type)(void *);

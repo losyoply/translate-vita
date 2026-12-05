@@ -318,7 +318,7 @@ static void draw_offline(void){
                 if(s==VOU_JOB_WORK){box(510,364,330,52,0xff66574a);center(510,364,330,52,__atomic_load_n(&import_job.cancel,__ATOMIC_ACQUIRE)?ml_of_cancel_pending:ml_of_cancel,white);}
             }else{
                 if(s==VOU_JOB_OK)bitmap(120,313,ml_of_not_active,muted);
-                else if(s==VOU_JOB_FAIL){snprintf(line,sizeof(line),"Error %d",import_job.result);txt(120,310,180,line,white);bitmap(310,313,ml_of_storage,muted);}
+                else if(s==VOU_JOB_FAIL){snprintf(line,sizeof(line),"Error %d / %08X",import_job.result,(unsigned)import_job.detail);txt(120,310,710,line,white);}
                 box(510,364,330,52,0xff66574a);center(510,364,330,52,ml_of_close,white);
             }
         }

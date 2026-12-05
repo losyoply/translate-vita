@@ -2,6 +2,9 @@
 #define _POSIX_C_SOURCE 200809L
 #include "import_job.h"
 #include "../offline-db/index.h"
+#ifdef VTO_EMBEDDED_SQLITE
+#include "../offline-db/scoped_vfs.h"
+#endif
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -104,7 +107,15 @@ void vou_job_run(VouImportJob *j){
     if(!join(stage,sizeof(stage),parent,name)||!join(db,sizeof(db),stage,"index.sqlite")||kind(stage)!=0||!mkdir_new(stage))goto end;
     owned=1;
     if(progress(j,0)){rc=VTO_CANCELLED;goto end;}
-#ifdef VTO_VITA
+#if defined(VTO_EMBEDDED_SQLITE)
+    rc=VOU_JOB_SQLITE;
+    if(!vto_vfs_scope(j->root,db)){j->detail=-101;goto end;}
+    if(sqlite3_libversion_number()!=3054001){j->detail=-102;goto end;}
+    int init=sqlite3_initialize();if(init!=SQLITE_OK){j->detail=init;goto end;}
+    /* Single worker owns all SQLite connections. Cap engine allocation;
+     * this is not a cap on the whole process or framebuffer. */
+    sqlite3_hard_heap_limit64(8*1024*1024);
+#elif defined(VTO_VITA)
     rc=VOU_JOB_SQLITE;
     if(sceSysmoduleIsLoaded(SCE_SYSMODULE_SQLITE)<0&&sceSysmoduleLoadModule(SCE_SYSMODULE_SQLITE)<0)goto end;
     if(sqlite3_initialize()!=SQLITE_OK||sqlite3_libversion_number()<3007000)goto end;
@@ -124,6 +135,9 @@ void vou_job_run(VouImportJob *j){
     if(!move(stage,dest)){rc=VOU_JOB_PUBLISH;goto end;}
     owned=0;memcpy(j->published,dest,strlen(dest)+1);rc=VTO_EXACT;
 end:
+#ifdef VTO_EMBEDDED_SQLITE
+    if(rc!=VTO_EXACT&&!j->detail)j->detail=vto_vfs_last_io();
+#endif
     vto_close(&x);
     if(owned&&!cleanup(stage,db))rc=VOU_JOB_CLEANUP;
     j->result=rc;
