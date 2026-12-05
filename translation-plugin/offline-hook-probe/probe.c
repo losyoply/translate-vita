@@ -13,7 +13,7 @@ static uint8_t sfo[8192];
 
 static void log_line(const char *msg) {
     SceUID fd = sceIoOpen("ux0:data/vitatranslate-offline-probe.log",
-                          SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0600);
+                          SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
     if (fd >= 0) {
         sceIoWrite(fd, msg, sceClibStrnlen(msg, 512));
         sceIoClose(fd);
@@ -23,13 +23,21 @@ static void log_line(const char *msg) {
 int module_start(SceSize argc, const void *args) {
     (void)argc; (void)args;
     char title[16] = {0}, version[16] = {0}, msg[384];
+    log_line("probe v2: entered module_start; no hook installed\n");
     SceUID fd = sceIoOpen("app0:sce_sys/param.sfo", SCE_O_RDONLY, 0);
-    if (fd < 0) return SCE_KERNEL_START_NO_RESIDENT;
+    if (fd < 0) {
+        sceClibSnprintf(msg, sizeof(msg), "probe v2: SFO open failed %08X; no hook installed\n", (unsigned)fd);
+        log_line(msg);
+        return SCE_KERNEL_START_NO_RESIDENT;
+    }
     int n = sceIoRead(fd, sfo, sizeof(sfo));
     sceIoClose(fd);
     if (n <= 0 || (unsigned)n >= sizeof(sfo) ||
         vjo_sfo_string(sfo, n, "TITLE_ID", title, sizeof(title)) != 0 ||
-        strcmp(title, "PCSG01157")) return SCE_KERNEL_START_NO_RESIDENT;
+        strcmp(title, "PCSG01157")) {
+        log_line("probe v2: SFO read/title check refused; no hook installed\n");
+        return SCE_KERNEL_START_NO_RESIDENT;
+    }
     if (vjo_sfo_string(sfo, n, "APP_VER", version, sizeof(version)) != 0) {
         log_line("preflight: APP_VER unreadable; no hook installed\n");
         return SCE_KERNEL_START_NO_RESIDENT;
