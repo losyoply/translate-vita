@@ -76,6 +76,13 @@ Windows： 在終端機（Terminal）執行 powercfg /change standby-timeout-ac 
 重開遊戲。
 ![02-manager](docs/screenshots/readme/02-manager.webp)
 
+### 翻譯包
+https://www.flamecho.top/p/trans
+使用了這位老師的預翻譯檔案測試><我只測試了sqlite檔案，json還沒有試過不知道能不能正常跑
+<img width="960" height="544" alt="2026-12-07-041029" src="https://github.com/user-attachments/assets/9d458e1e-7462-4fc1-bf07-3bd4a9113b1b" />
+<img width="960" height="544" alt="IMG_4537" src="https://github.com/user-attachments/assets/a3d6b2ad-f6c5-46e8-a11b-3f63fb5c9381" />
+
+記得要按”選用翻譯包“
 
 ## 6. 翻譯
 
