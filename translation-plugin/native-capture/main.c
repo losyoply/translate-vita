@@ -26,6 +26,12 @@
 #include "render_guard.h"
 #include "hybrid_state.h"
 #include "ui_labels.h"
+#ifdef VTH_OFFLINE_TRIAL
+#include "hybrid_button.h"
+#include "hybrid_hook.h"
+#include "hybrid_local.h"
+#include "hybrid_font.h"
+#endif
 #ifdef PSV_REMOTE
 #include <psp2/kernel/rng.h>
 #include <bearssl.h>
@@ -90,6 +96,17 @@ static volatile int running;
 static SceUID worker=-1, net_pool=-1;
 static int owned_net;
 static uint32_t stage;
+#ifdef VTH_OFFLINE_TRIAL
+static SceUID hook_worker=-1;
+static unsigned hook_button,hook_mode=VTH_AUTO,hook_request,hook_notice;
+/* Local-only trial. 0 waiting, 1 ready, 2 miss, 3 unavailable. */
+static VtoGameLookup local_db;
+static uint8_t local_staging[VTC_PANEL_PAGES*PREF_PAGE_BYTES];
+static char local_line[VTH_CAPTURE_CAP],local_latest[VTH_CAPTURE_CAP];
+static char local_text[VTO_SERVICE_TEXT];
+static size_t local_line_len,local_text_len;
+static uint32_t local_line_id,local_shown_id;
+#endif
 static int32_t stage_rc;
 static uint32_t last_job;
 /* Game-budget only: 4 packed pages (62,208 B) plus one staging buffer. */
@@ -135,15 +152,16 @@ static int subtitle_visible(void){return __atomic_load_n(&panel_visible_cache,__
  * waiting for framebuffer painting on every touch sample. */
 static void subtitle_update(void){__atomic_store_n(&panel_visible_cache,(unsigned)vth_visible(&hybrid),__ATOMIC_RELEASE);}
 static void subtitle_hide(void){if(sceKernelLockLwMutex(&panel_lock,1,0)>=0){vth_hide(&hybrid);subtitle_update();sceKernelUnlockLwMutex(&panel_lock,1);}}
+static void panel_metadata(VthBitmap b){pages=b.pages;page=0;rendered_w=b.w;rendered_h=b.h;subtitle_update();}
 
 /* Callers hold touch_lock. Capture worker and display use coherent snapshots. */
 static void request_reflow(void){reflow_deadline=(uint64_t)sceKernelGetSystemTimeWide()+VTC_REFLOW_DELAY_US;}
 static void clear_reflow(void){reflow_deadline=0;}
-static int take_reflow(void){
+static int take_reflow(VthSource source){
     int due=0;
     if(sceKernelLockLwMutex(&touch_lock,1,0)>=0){
         if(ui_enabled&&subtitle_visible()&&vtc_reflow_due((uint64_t)sceKernelGetSystemTimeWide(),reflow_deadline,gesture>=0,menu)){
-            clear_reflow();due=1;
+            if(sceKernelLockLwMutex(&panel_lock,1,0)>=0){if(hybrid.shown.source==source){clear_reflow();due=1;}sceKernelUnlockLwMutex(&panel_lock,1);}
         }
         sceKernelUnlockLwMutex(&touch_lock,1);
     }
@@ -215,6 +233,16 @@ static void gesture_end(unsigned id,uint64_t stamp){
     else if(gesture_kind==6 && (prefs.px!=prefs_origin.px||prefs.py!=prefs_origin.py))settings_revision++;
     else if(gesture_kind==7 && (prefs.pw!=prefs_origin.pw||prefs.ph!=prefs_origin.ph)){settings_revision++;request_reflow();}
     else if(gesture_kind==9 && !moved)menu_action(gesture_x,gesture_y);
+#ifdef VTH_OFFLINE_TRIAL
+    else if(gesture_kind==10&&!moved&&__atomic_load_n(&hook_button,__ATOMIC_ACQUIRE)){
+        if(held<VTC_HOLD_US)__atomic_store_n(&hook_request,1,__ATOMIC_RELEASE);
+        else if(sceKernelLockLwMutex(&panel_lock,1,0)>=0){
+            VthMode m=hybrid.mode==VTH_AUTO?VTH_MANUAL:hybrid.mode==VTH_MANUAL?VTH_PAUSED:VTH_AUTO;
+            if(hybrid.pack_ready&&hybrid.compatible){vth_configure(&hybrid,m,1,1,hybrid.pack_generation);__atomic_store_n(&hook_mode,(unsigned)m,__ATOMIC_RELEASE);__atomic_store_n(&hook_request,0,__ATOMIC_RELEASE);__atomic_store_n(&hook_notice,hybrid.dialogue?1u:0u,__ATOMIC_RELEASE);subtitle_update();}
+            sceKernelUnlockLwMutex(&panel_lock,1);
+        }
+    }
+#endif
     gesture=-1;dragging=0;
 }
 static void filter_touch(SceUInt32 port,SceTouchData *data,int n,SceUInt32 capacity){
@@ -238,7 +266,11 @@ static void filter_touch(SceUInt32 port,SceTouchData *data,int n,SceUInt32 capac
                 seen[id]=1;
                 if(!active[id]){
                     /* Vita front panel reports 1920 x 1088 touch coordinates. */
+#ifdef VTH_OFFLINE_TRIAL
+                    owner[id]=(uint8_t)vth_touch_owner(layout,prefs,r->x/2,r->y/2,touch_initialized&&drawn,subtitle_visible(),selecting,menu,__atomic_load_n(&hook_button,__ATOMIC_ACQUIRE));
+#else
                     owner[id]=(uint8_t)prefs_owner(layout,prefs,r->x/2,r->y/2,touch_initialized&&drawn,subtitle_visible(),selecting,menu);
+#endif
                     if(owner[id]>=2)gesture_begin(id,owner[id],r->x/2,r->y/2,d->timeStamp);
                 }
                 active[id]=1;
@@ -407,6 +439,16 @@ static int display_submit(const SceDisplayFrameBuf *f,SceDisplaySetBufSync sync)
                     rect(dstf,bx,by,VTC_BUTTON_W,VTC_BUTTON_H,dragging_now?0xff55ff55u:0xffeeeeeeu);
                     rect(dstf,bx+2,by+2,VTC_BUTTON_W-4,VTC_BUTTON_H-4,color);
                     center_label(dstf,bx,by,64,64,mode==1?label_working:label_translate,0xffffffffu);
+#ifdef VTH_OFFLINE_TRIAL
+                    if(!selecting_now&&__atomic_load_n(&hook_button,__ATOMIC_ACQUIRE)){
+                        unsigned hx=vth_button_x(v),hm=__atomic_load_n(&hook_mode,__ATOMIC_ACQUIRE),notice=__atomic_load_n(&hook_notice,__ATOMIC_ACQUIRE);
+                        rect(dstf,hx,by,64,64,0xffeeeeeeu);
+                        rect(dstf,hx+2,by+2,60,60,notice>=2?0xff4040a0u:hm==VTH_PAUSED?0xff555555u:0xff42652au);
+                        center_label(dstf,hx,by+2,64,30,label_hook,0xffffffffu);
+                        VtcLabel sub=notice==3?label_hook_fail:hm==VTH_PAUSED?label_hook_pause:notice==2?label_hook_miss:hm==VTH_MANUAL?label_hook_manual:notice==0?label_hook_wait:label_hook_auto;
+                        center_label(dstf,hx,by+33,64,28,sub,0xffffffffu);
+                    }
+#endif
                     painted=1;
                     unsigned rx=bx+11,ry=by+VTC_REGION_OFFSET;
                     if(selecting_now)tile(dstf,rx,ry,VTC_REGION_SIZE,VTC_REGION_SIZE,label_cancel,0xff493e32u);
@@ -718,6 +760,9 @@ static int capture(uint32_t job) {
     if(vtc_copy(pixels,bytes,f.base,needed,f.pitch,f.pixelformat,&r)<0){report(28,-1);goto done;}
     r.capture_us=(uint32_t)((uint64_t)sceKernelGetSystemTimeWide()-t);
     r.free_before=(uint32_t)before;r.free_after=(uint32_t)after;r.sequence=job;
+    /* Network transfer is not part of the clean-frame interval. */
+    if(ui_state==4&&sceKernelLockLwMutex(&panel_lock,1,0)>=0){vth_ai_clean(&hybrid,hybrid.pending[VTH_AI],0);subtitle_update();ui_state=1;sceKernelUnlockLwMutex(&panel_lock,1);}
+    if(cancel_request||!running)goto done;
     rc=transmit(pixels,&r,sock,input,effort);report(rc<0?29:30,rc);result=rc;
 done:
     if(block>=0)sceKernelFreeMemBlock(block);
@@ -752,13 +797,91 @@ static int poll_result(uint32_t job,VthTicket ticket,VthReflow reflow){
                 VthBitmap b={pp.pw,pp.ph,pp.font,reply[1],reply[1]*page_bytes};
                 int accepted=reflow.id?vth_reflow(&hybrid,reflow,b,incoming,panel,sizeof(panel)):
                     (!cancel_request&&running&&vth_publish(&hybrid,ticket,b,incoming,panel,sizeof(panel)));
-                if(accepted){pages=b.pages;page=0;rendered_w=b.w;rendered_h=b.h;shown_ai_job=job;subtitle_update();}
+                if(accepted){panel_metadata(b);shown_ai_job=job;}
                 sceKernelUnlockLwMutex(&panel_lock,1);rc=accepted?1:-3;
             }
         }
     }
     sceNetSocketClose(s);return rc;
 }
+#ifdef VTH_OFFLINE_TRIAL
+/* Single Hook worker owns capture polling, broker/SQLite, source text and
+ * staging bitmap. No network or shared renderer operations under I/O locks. */
+static void local_poll_line(void){
+    size_t n=vth_site_poll(local_latest,sizeof(local_latest));
+    if(!n||n>VTO_SERVICE_KEY||!vto_utf8(local_latest,n))return;
+    if(n==local_line_len&&!memcmp(local_line,local_latest,n))return;
+    if(sceKernelLockLwMutex(&panel_lock,1,0)<0)return;
+    if(local_line_id!=UINT32_MAX){
+        memcpy(local_line,local_latest,n);local_line_len=n;
+        vth_dialogue(&hybrid,++local_line_id);
+    }
+    sceKernelUnlockLwMutex(&panel_lock,1);
+}
+static int local_snapshot(VtcPrefs *p){
+    if(sceKernelLockLwMutex(&touch_lock,1,0)<0)return 0;
+    *p=prefs;sceKernelUnlockLwMutex(&touch_lock,1);return prefs_valid(*p);
+}
+static void local_reflow(void){
+    if(!local_text_len||!take_reflow(VTH_HOOK))return;
+    VthReflow r={0};VtcPrefs p;
+    if(!local_snapshot(&p))return;
+    if(sceKernelLockLwMutex(&panel_lock,1,0)>=0){
+        if(hybrid.shown.source==VTH_HOOK&&hybrid.shown.id==local_shown_id)r=vth_reflow_begin(&hybrid);
+        sceKernelUnlockLwMutex(&panel_lock,1);
+    }
+    VthBitmap b;VthRenderReport rr;
+    if(!r.id||!vth_text_render(local_text,local_text_len,p,vth_font_read,0,local_staging,sizeof(local_staging),&b,&rr))return;
+    if(sceKernelLockLwMutex(&panel_lock,1,0)>=0){
+        if(running&&vth_reflow(&hybrid,r,b,local_staging,panel,sizeof(panel)))panel_metadata(b);
+        sceKernelUnlockLwMutex(&panel_lock,1);
+    }
+}
+static int local_thread(SceSize args,void *argp){
+    (void)args;(void)argp;
+    int ready=0,site=0;
+    if(!running||!ui_enabled)goto done;
+    __atomic_store_n(&hook_button,1,__ATOMIC_RELEASE);
+    if(!vtc_fits(free_user(),VTO_GAME_HEAP_BYTES)||!vto_game_open(&local_db,"ux0:data/VitaTranslateOffline",title_id,1))goto done;
+    ready=1;
+    if(!running||vth_site_open(title_id)!=VTH_SITE_ACTIVE)goto done;
+    site=1;
+    if(sceKernelLockLwMutex(&panel_lock,1,0)<0)goto done;
+    vth_configure(&hybrid,VTH_AUTO,1,1,local_db.generation);subtitle_update();
+    sceKernelUnlockLwMutex(&panel_lock,1);
+    while(running&&vtc_fits(free_user(),0)){
+        local_poll_line();VthTicket t={0};VtcPrefs p;
+        if(local_snapshot(&p)&&sceKernelLockLwMutex(&panel_lock,1,0)>=0){
+            int manual=__atomic_exchange_n(&hook_request,0,__ATOMIC_ACQ_REL)!=0;
+            t=vth_hook_take(&hybrid,manual);sceKernelUnlockLwMutex(&panel_lock,1);
+        }
+        if(t.id){
+            VthBitmap b;VthRenderReport rr;
+            VthStatus status=vth_local_query(&local_db,t,local_line,local_line_len,p,vth_font_read,0,local_staging,sizeof(local_staging),&b,&rr);
+            /* Drop a result if a newer captured line arrived while querying. */
+            local_poll_line();
+            if(sceKernelLockLwMutex(&panel_lock,1,0)>=0){
+                if(running&&status==VTH_OK&&vth_publish(&hybrid,t,b,local_staging,panel,sizeof(panel))){
+                    local_text_len=local_db.reply.length;memcpy(local_text,local_db.reply.text,local_text_len);local_shown_id=t.id;
+                    panel_metadata(b);__atomic_store_n(&hook_notice,1,__ATOMIC_RELEASE);
+                }else if(running&&status!=VTH_OK&&vth_finish_error(&hybrid,t,status)){
+                    __atomic_store_n(&hook_notice,status==VTH_MISSING?2u:3u,__ATOMIC_RELEASE);
+                }
+                sceKernelUnlockLwMutex(&panel_lock,1);
+            }
+        }
+        local_reflow();sceKernelDelayThread(30000);
+    }
+done:
+    if(sceKernelLockLwMutex(&panel_lock,1,0)>=0){vth_configure(&hybrid,VTH_OFF,0,0,0);subtitle_update();sceKernelUnlockLwMutex(&panel_lock,1);}
+    __atomic_store_n(&hook_notice,3,__ATOMIC_RELEASE);
+    /* Broker CLOSE must be executed by its owner thread. If site release
+     * cannot finish, module_stop retries after the thread has joined. */
+    if(site)vth_site_close();
+    if(ready)vto_game_close(&local_db);
+    return 0;
+}
+#endif
 static void manual_translate(void){
     touch_request=0;cancel_request=0;
     if(sceKernelLockLwMutex(&touch_lock,1,0)>=0){clear_reflow();sceKernelUnlockLwMutex(&touch_lock,1);}
@@ -828,6 +951,12 @@ static int thread_main(SceSize args,void *argp) {
     if(!network_ready)report(50,-1);
 #endif
     int has_title=init_title()==0,loaded=0;
+#ifdef VTH_OFFLINE_TRIAL
+    if(running&&ui_rc>=0&&has_title&&!memcmp(title_id,"PCSG01157",10)&&vtc_fits(free_user(),64*1024)){
+        hook_worker=sceKernelCreateThread("vtHook",local_thread,0x10000100,64*1024,0,0,0);
+        if(hook_worker>=0&&sceKernelStartThread(hook_worker,0,0)<0){sceKernelDeleteThread(hook_worker);hook_worker=-1;}
+    }
+#endif
     uint64_t next_sync=0;
     /* If touch UI unavailable the existing Mac-triggered path remains usable. */
     unsigned ticks=0;
@@ -840,7 +969,7 @@ static int thread_main(SceSize args,void *argp) {
 #endif
             {manual_translate();ticks=0;}
         }
-        if(take_reflow()){
+        if(take_reflow(VTH_AI)){
             VthReflow reflow={0};uint32_t job=0;
             if(sceKernelLockLwMutex(&panel_lock,1,0)>=0){if(hybrid.shown.source==VTH_AI){job=shown_ai_job;reflow=vth_reflow_begin(&hybrid);}sceKernelUnlockLwMutex(&panel_lock,1);}
             if(reflow.id&&job&&poll_result(job,(VthTicket){0},reflow)!=1)report(49,-1);
@@ -886,6 +1015,10 @@ failed:
 int module_stop(SceSize argc,const void *args) {
     (void)argc;(void)args;running=0;
     if(worker>=0){unsigned timeout=6000000;if(sceKernelWaitThreadEnd(worker,0,&timeout)<0)return SCE_KERNEL_STOP_FAIL;sceKernelDeleteThread(worker);worker=-1;}
+#ifdef VTH_OFFLINE_TRIAL
+    if(hook_worker>=0){unsigned timeout=6000000;if(sceKernelWaitThreadEnd(hook_worker,0,&timeout)<0)return SCE_KERNEL_STOP_FAIL;sceKernelDeleteThread(hook_worker);hook_worker=-1;}
+    if(vth_site_close()!=VTH_SITE_OFF)return SCE_KERNEL_STOP_FAIL;
+#endif
     /* Do not terminate a game-owned network session. If we own it, release only
        at explicit unload; normal game exit reclaims the process's memory. */
     release_ui();

@@ -2,6 +2,8 @@
 from pathlib import Path
 from PIL import Image,ImageDraw,ImageFont
 labels={
+    'hook':('本機',24),'hook_auto':('自動',18),'hook_manual':('手動',18),'hook_pause':('暫停',18),
+    'hook_miss':('未收錄',18),'hook_fail':('不可用',18),'hook_wait':('待台詞',18),
     'translate':('譯',36),'gear':('⚙',26),'settings':('翻譯設定',30),'region':('框選翻譯區域',24),
     'full':('全畫面',24),'font':('文字大小',24),
     'theme':('字幕配色',24),'dark':('深色',24),'light':('淺色',24),'reset':('恢復字幕預設',24),
