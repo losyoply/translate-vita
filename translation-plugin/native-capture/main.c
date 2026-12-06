@@ -31,6 +31,7 @@
 #include "hybrid_hook.h"
 #include "hybrid_local.h"
 #include "hybrid_font.h"
+#include "hybrid_skip.h"
 #endif
 #ifdef PSV_REMOTE
 #include <psp2/kernel/rng.h>
@@ -113,6 +114,7 @@ static char local_line[VTH_CAPTURE_CAP],local_latest[VTH_CAPTURE_CAP];
 static char local_text[VTO_SERVICE_TEXT];
 static size_t local_line_len,local_text_len;
 static uint32_t local_line_id,local_shown_id;
+static VthSkipGate local_skip;
 #endif
 static int32_t stage_rc;
 static uint32_t last_job;
@@ -841,6 +843,7 @@ static void local_poll_line(void){
     if(local_line_id!=UINT32_MAX){
         memcpy(local_line,local_latest,n);local_line_len=n;
         vth_dialogue(&hybrid,++local_line_id);
+        vth_skip_changed(&local_skip,(uint64_t)sceKernelGetSystemTimeWide());
     }
     sceKernelUnlockLwMutex(&panel_lock,1);
 }
@@ -885,7 +888,8 @@ static int local_thread(SceSize args,void *argp){
         local_poll_line();VthTicket t={0};VtcPrefs p;
         if(local_snapshot(&p)&&sceKernelLockLwMutex(&panel_lock,1,0)>=0){
             int manual=__atomic_exchange_n(&hook_request,0,__ATOMIC_ACQ_REL)!=0;
-            t=vth_hook_take(&hybrid,manual);sceKernelUnlockLwMutex(&panel_lock,1);
+            if(vth_skip_ready(&local_skip,(uint64_t)sceKernelGetSystemTimeWide(),manual))t=vth_hook_take(&hybrid,manual);
+            sceKernelUnlockLwMutex(&panel_lock,1);
         }
         if(t.id){
             VthBitmap b;VthRenderReport rr;

@@ -3,7 +3,7 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 OUT="${HYBRID_TEST_OUT:-$HERE/../../build/integration-i1}"
 mkdir -p "$OUT"
-for test in test_hybrid_state test_hybrid_parallel; do
+for test in test_hybrid_state test_hybrid_parallel test_hybrid_skip; do
   "${CC:-cc}" -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -pthread "$HERE/hybrid_state.c" "$HERE/$test.c" -o "$OUT/$test"
   "$OUT/$test"
 done
