@@ -1,11 +1,19 @@
 # VitaTranslate
 
-在 PS Vita 遊戲內顯示 AI 翻譯。
+在 PS Vita 遊戲內顯示翻譯字幕，支援兩種翻譯方式。
 
+[下載最新版](https://github.com/losyoply/translate-vita/releases)
 
-[下載](https://github.com/losyoply/translate-vita/releases) 
+| | AI 即時翻譯 | 離線預翻譯 |
+| --- | --- | --- |
+| 電腦 | 遊玩時需開啟 | 遊玩時可關機 |
+| 網路、API Key | 需要 | 不需要 |
+| 翻譯包 | 不需要 | 需要 |
+| 翻譯方式 | AI 截圖翻譯 | Text Hook 自動翻譯 |
 
-> PSV 截圖/顯示字幕，電腦接收圖片、呼叫 AI 並回傳翻譯結果。因此遊玩時電腦必須保持開機不休眠且不關閉應用。
+兩種模式可以共存。需要已破解的 PSV。
+
+> 使用AI翻譯時電腦必須保持開機不休眠且不關閉應用。
 
 macOS： 在終端機（Terminal）執行 caffeinate -ims，可防止電腦休眠。
 
@@ -23,7 +31,7 @@ Windows： 在終端機（Terminal）執行 powercfg /change standby-timeout-ac 
 1. 下載並解壓縮 ZIP。開啟 `VitaTranslate.exe`或`VitaTranslate.app`
 
 
-## 3. 設定 API Key
+## 3. 設定 API Key 與連線 (使用預翻譯可跳過)
 
 **才知道groq鎖國區...可用自訂api**
 
@@ -37,7 +45,7 @@ Windows： 在終端機（Terminal）執行 powercfg /change standby-timeout-ac 
 ![截圖_2026-11-28_中午12.02.50](docs/screenshots/readme/01-api.jpg)
 
 
-## 4. 設定連線（二選一）
+### 設定連線（二選一）
 **連線方式或是ip有改變的話，psv安裝的vdk也要更新！**
 
 ### A. 同一 Wi-Fi
