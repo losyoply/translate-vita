@@ -4,6 +4,10 @@ from PIL import Image,ImageDraw,ImageFont
 labels={
     'hook':('本機',24),'hook_auto':('自動',18),'hook_manual':('手動',18),'hook_pause':('暫停',18),
     'hook_miss':('未收錄',18),'hook_fail':('不可用',18),'hook_wait':('待台詞',18),
+    'hook_mem':('記憶體',18),'hook_core':('核心未連',15),'hook_pack':('無翻譯包',15),
+    'hook_db':('資料庫',18),'hook_site':('Hook不符',14),'hook_query':('查詢錯誤',14),
+    'hook_diag':('本機錯誤碼：',15),'region_use':('使用框選',22),'region_edit':('重新框選',22),
+    **{f'hex{i:x}':(f'{i:X}',15) for i in range(16)},
     'translate':('譯',36),'gear':('⚙',26),'settings':('翻譯設定',30),'region':('框選翻譯區域',24),
     'full':('全畫面',24),'font':('文字大小',24),
     'theme':('字幕配色',24),'dark':('深色',24),'light':('淺色',24),'reset':('恢復字幕預設',24),

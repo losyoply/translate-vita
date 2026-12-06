@@ -15,6 +15,15 @@ int main(void){
     assert(v.x==820&&v.y==20&&v.w==110&&v.h==440&&layout_valid(v));
     assert(!layout_valid(layout_box(v,10,10,12,12)));
     assert(layout_valid(layout_box(v,-10,-20,999,999)));
+    VtcLayout remembered=v;
+    VtcLayout full=layout_capture(remembered,0);
+    assert(!full.x&&!full.y&&!full.w&&!full.h&&full.bx==remembered.bx&&full.by==remembered.by);
+    assert(layout_has_region(remembered));
+    VtcLayout back=layout_capture(remembered,1);
+    assert(back.x==820&&back.y==20&&back.w==110&&back.h==440);
+    assert(layout_capture(full,1).w==0);
+    VtcLayout edited=layout_box(remembered,100,100,400,300);
+    assert(layout_capture(edited,1).w==300&&layout_capture(remembered,1).w==110);
     puts("layout bounds, selection, drag, touch ownership PASS");
     return 0;
 }

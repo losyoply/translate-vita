@@ -22,6 +22,12 @@ static inline VtcLayout layout_box(VtcLayout v,int x0,int y0,int x1,int y1){
     v.w=(unsigned)(x0<x1?x1-x0:x0-x1);v.h=(unsigned)(y0<y1?y1-y0:y0-y1);
     return v;
 }
+/* The stored rectangle is independent of the active capture mode. */
+static inline int layout_has_region(VtcLayout v){return layout_valid(v)&&v.w!=0;}
+static inline VtcLayout layout_capture(VtcLayout saved,int use_region){
+    if(!use_region||!layout_has_region(saved))saved.x=saved.y=saved.w=saved.h=0;
+    return saved;
+}
 /* 4 region control, 5 region selection. During selection all new touches
    belong to the plugin; game-owned gestures retain their original owner. */
 static inline unsigned layout_owner(VtcLayout v,unsigned old,int x,int y,int visible,int panel,int selecting){

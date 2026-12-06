@@ -8,7 +8,7 @@
 #define VTB_TITLE "PCSG01157"
 #define VTB_ROOT "ux0:data/VitaTranslateOffline/index/" VTB_TITLE
 enum { VTB_OPEN=1, VTB_READ, VTB_CLOSE };
-enum { VTB_INVALID=-100, VTB_DENIED=-101, VTB_BUSY=-102, VTB_TIMEOUT=-103, VTB_NO_SELECTION=-104, VTB_STALE=-105, VTB_IO=-106, VTB_FORMAT=-107 };
+enum { VTB_INVALID=-100, VTB_DENIED=-101, VTB_BUSY=-102, VTB_TIMEOUT=-103, VTB_NO_SELECTION=-104, VTB_STALE=-105, VTB_IO=-106, VTB_FORMAT=-107, VTB_NOT_LINKED=-108 };
 typedef struct {uint32_t abi,op,ticket,offset,length;} VtbRequest;
 typedef struct {uint32_t abi,ticket,size,generation,length;int32_t status,detail,slot_a,slot_b;char pack[20];unsigned char data[VTB_PAGE];} VtbReply;
 typedef char VtbReqSize[(sizeof(VtbRequest)==20)?1:-1];

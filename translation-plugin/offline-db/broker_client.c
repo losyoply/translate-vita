@@ -9,7 +9,7 @@ static uint32_t ticket,size,generation;
 static char pack[20],path[sizeof(VTB_ROOT)+1+17+sizeof("/index.sqlite")];
 static int call(unsigned op,uint32_t off,unsigned n){VtbRequest q={VTB_ABI,op,ticket,off,n};memset(&reply,0,sizeof(reply));
 #ifdef VTO_WEAK_BROKER
-    if(!VJO_IMPORT_READY(vtoBrokerCall))return VTB_DENIED;
+    if(!VJO_IMPORT_READY(vtoBrokerCall))return VTB_NOT_LINKED;
 #endif
     int rc=vtoBrokerCall(&q,&reply);if(rc)return rc;if(reply.abi!=VTB_ABI)return VTB_FORMAT;return reply.status;}
 void vtb_client_close(void){if(ticket)call(VTB_CLOSE,0,0);ticket=size=generation=0;memset(pack,0,sizeof(pack));memset(path,0,sizeof(path));}
