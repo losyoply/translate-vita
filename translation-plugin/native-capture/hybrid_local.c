@@ -1,0 +1,17 @@
+#include "hybrid_local.h"
+#include <string.h>
+
+VthStatus vth_local_query(VtoGameLookup *g,VthTicket t,const char *key,size_t n,VtcPrefs p,VthGlyphRead glyph,void *ctx,uint8_t *staging,size_t cap,VthBitmap *bitmap,VthRenderReport *report){
+    if(bitmap)memset(bitmap,0,sizeof(*bitmap));
+    if(report)memset(report,0,sizeof(*report));
+    if(!g||g->state!=VTO_GAME_READY||!g->worker.ready||!g->worker.epoch||!vth_ticket_valid(t)||t.source!=VTH_HOOK||!key||!n||n>VTO_SERVICE_KEY||!vto_utf8(key,n)||!bitmap||!report)return VTH_FAILED;
+    /* Reuse the existing single-owner VtoGameLookup buffers. The hybrid
+     * controller assigns a new ticket for a manual repeat of the same line. */
+    VtoRequest *q=&g->request;memset(q,0,sizeof(*q));q->abi=VTO_SERVICE_ABI;q->epoch=g->worker.epoch;q->sequence=t.id;q->length=(uint32_t)n;memcpy(q->key,key,n);
+    VtoReply *r=&g->reply;
+    if(!vto_worker_query(&g->worker,q,r)||!vto_reply_valid(r)||r->epoch!=q->epoch||r->sequence!=t.id)return VTH_FAILED;
+    g->queries++;
+    if(r->status==VTO_REPLY_MISSING||r->status==VTO_REPLY_AMBIGUOUS)return VTH_MISSING;
+    if(r->status!=VTO_REPLY_EXACT)return VTH_FAILED;
+    return vth_text_render(r->text,r->length,p,glyph,ctx,staging,cap,bitmap,report)?VTH_OK:VTH_FAILED;
+}
