@@ -1,0 +1,135 @@
+diff --git a/translation-plugin/offline-db/host_fs.h b/translation-plugin/offline-db/host_fs.h
+new file mode 100644
+index 0000000..c3544c0
+--- /dev/null
++++ b/translation-plugin/offline-db/host_fs.h
+@@ -0,0 +1,42 @@
++/* Windows host-only UTF-8 file paths. Vita and POSIX builds are unchanged.
++ * SQLite's Win32 VFS already interprets its path argument as UTF-8. */
++#ifndef VT_HOST_FS_H
++#define VT_HOST_FS_H
++#ifdef _WIN32
++#include <windows.h>
++#include <wchar.h>
++#include <io.h>
++#include <direct.h>
++#include <sys/stat.h>
++#include <fcntl.h>
++#include <stdio.h>
++#include <errno.h>
++static inline int vt_wpath(const char *p,wchar_t out[1024]){
++    if(MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,p,-1,out,1024)>0)return 1;
++    errno=EINVAL;return 0;
++}
++static inline int vt_stat(const char *p,struct _stat64 *s){wchar_t w[1024];return vt_wpath(p,w)?_wstat64(w,s):-1;}
++static inline int vt_lstat(const char *p,struct _stat64 *s){
++    wchar_t w[1024];if(!vt_wpath(p,w))return -1;
++    DWORD a=GetFileAttributesW(w);if(a!=INVALID_FILE_ATTRIBUTES&&(a&FILE_ATTRIBUTE_REPARSE_POINT)){errno=EINVAL;return -1;}
++    return _wstat64(w,s);
++}
++static inline FILE *vt_fopen(const char *p,const char *m){wchar_t w[1024],mode[1024];return vt_wpath(p,w)&&vt_wpath(m,mode)?_wfopen(w,mode):NULL;}
++static inline int vt_mkdir(const char *p,int m){(void)m;wchar_t w[1024];return vt_wpath(p,w)?_wmkdir(w):-1;}
++static inline int vt_unlink(const char *p){wchar_t w[1024];return vt_wpath(p,w)?_wunlink(w):-1;}
++static inline int vt_rmdir(const char *p){wchar_t w[1024];return vt_wpath(p,w)?_wrmdir(w):-1;}
++static inline int vt_rename(const char *a,const char *b){wchar_t w[1024],v[1024];return vt_wpath(a,w)&&vt_wpath(b,v)?_wrename(w,v):-1;}
++static inline int vt_open(const char *p,int f,int m){wchar_t w[1024];return vt_wpath(p,w)?_wopen(w,f|_O_BINARY,m):-1;}
++#define stat vt_stat
++#define lstat vt_lstat
++#define fopen vt_fopen
++#define mkdir vt_mkdir
++#define unlink vt_unlink
++#define rmdir vt_rmdir
++#define rename vt_rename
++#define open vt_open
++#define VT_STAT_STRUCT struct _stat64
++#else
++#define VT_STAT_STRUCT struct stat
++#endif
++#endif
+diff --git a/translation-plugin/offline-db/import.c b/translation-plugin/offline-db/import.c
+index b1de7b1..ebdaead 100644
+--- a/translation-plugin/offline-db/import.c
++++ b/translation-plugin/offline-db/import.c
+@@ -7,9 +7,10 @@
+ #include <sys/stat.h>
+ #include <unistd.h>
+ #include <errno.h>
++#include "host_fs.h"
+ #define VTO_FILE_MAX (512ull*1024*1024)
+ static int source_ok(const char *p){
+-    struct stat st;
++    VT_STAT_STRUCT st;
+     return p&&*p&&!stat(p,&st)&&S_ISREG(st.st_mode)&&st.st_size>0&&(uint64_t)st.st_size<=VTO_FILE_MAX;
+ }
+ static int fail(VtoIndex *x,int r){if(x&&x->writing==1)x->writing=2;return r;}
+@@ -93,7 +94,7 @@ static int standalone(const char *path){
+     char extra[1024];size_t n=strlen(path);if(n+10>=sizeof(extra))return 0;
+     const char *suffix[]={"-wal","-shm","-journal"};
+     for(unsigned i=0;i<3;i++){
+-        snprintf(extra,sizeof(extra),"%s%s",path,suffix[i]);struct stat st;
++        snprintf(extra,sizeof(extra),"%s%s",path,suffix[i]);VT_STAT_STRUCT st;
+         if(!stat(extra,&st)||errno!=ENOENT)return 0;
+     }
+     FILE *f=fopen(path,"rb");if(!f)return 0;
+diff --git a/translation-plugin/offline-db/index.c b/translation-plugin/offline-db/index.c
+index 6401594..e79b975 100644
+--- a/translation-plugin/offline-db/index.c
++++ b/translation-plugin/offline-db/index.c
+@@ -4,6 +4,7 @@
+ #include <fcntl.h>
+ #include <unistd.h>
+ #include <errno.h>
++#include "host_fs.h"
+ #ifndef VTO_IMPORT_CACHE_KIB
+ #define VTO_IMPORT_CACHE_KIB 4096
+ #endif
+diff --git a/translation-plugin/offline-manager/import_job.c b/translation-plugin/offline-manager/import_job.c
+index d12d159..28aaa2c 100644
+--- a/translation-plugin/offline-manager/import_job.c
++++ b/translation-plugin/offline-manager/import_job.c
+@@ -10,6 +10,7 @@
+ #include <sys/stat.h>
+ #include <errno.h>
+ #include <unistd.h>
++#include "../offline-db/host_fs.h"
+ #ifdef VTO_VITA
+ #include <psp2/io/stat.h>
+ #include <psp2/io/fcntl.h>
+@@ -22,7 +23,7 @@ static int kind(const char *p){
+     SceIoStat s;int r=sceIoGetstat(p,&s);if(r==(int)0x80010002)return 0;if(r<0)return -1;
+     return SCE_S_ISDIR(s.st_mode)?1:SCE_S_ISREG(s.st_mode)?2:-1;
+ #else
+-    struct stat s;if(lstat(p,&s))return errno==ENOENT?0:-1;
++    VT_STAT_STRUCT s;if(lstat(p,&s))return errno==ENOENT?0:-1;
+     return S_ISDIR(s.st_mode)?1:S_ISREG(s.st_mode)?2:-1;
+ #endif
+ }
+diff --git a/translation-plugin/offline-manager/index_cli.c b/translation-plugin/offline-manager/index_cli.c
+index d874a13..9e35faa 100644
+--- a/translation-plugin/offline-manager/index_cli.c
++++ b/translation-plugin/offline-manager/index_cli.c
+@@ -7,11 +7,22 @@
+ #include <string.h>
+ #include <stdint.h>
+ #include <time.h>
+-int main(int argc,char **argv){
++static int run_index(int argc,char **argv){
+     if(argc!=4){fprintf(stderr,"Usage: vt-offline-index ROOT TITLE_ID SOURCE_BASENAME\nPlace source in ROOT/import first.\n");return 2;}
+-    VouImportJob j={0};struct timespec ts;if(clock_gettime(CLOCK_REALTIME,&ts))return 1;
++    VouImportJob j={0};struct timespec ts;if(timespec_get(&ts,TIME_UTC)!=TIME_UTC)return 1;
+     uint64_t id=(uint64_t)ts.tv_sec*1000000000u+(unsigned)ts.tv_nsec;
+     if(!vou_job_prepare(&j,argv[1],argv[2],argv[3],id)){fprintf(stderr,"Invalid arguments\n");return 2;}
+     vou_job_run(&j);if(vou_job_state(&j)!=VOU_JOB_OK){fprintf(stderr,"Import failed: %d detail %d\n",j.result,j.detail);return 1;}
+     printf("Imported %u rows\n%s/index.sqlite\n",j.rows,j.published);return 0;
+ }
++#ifdef _WIN32
++#include <windows.h>
++int wmain(int argc,wchar_t **argv){
++    if(argc!=4)return 2;
++    char buf[4][1024],*args[4];
++    for(int i=0;i<argc;i++){if(!WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,argv[i],-1,buf[i],sizeof(buf[i]),NULL,NULL))return 2;args[i]=buf[i];}
++    return run_index(argc,args);
++}
++#else
++int main(int argc,char **argv){return run_index(argc,argv);}
++#endif

@@ -1,0 +1,127 @@
+name: Pre4 startup gate test release
+on:
+  push:
+    branches: [release/pre4-gate-ebad924]
+permissions:
+  contents: read
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            platform: macOS-arm64
+          - os: windows-latest
+            platform: Windows-x64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: packaging
+      - uses: actions/checkout@v4
+        with:
+          ref: ebad924cf844b01d244fd7b0d45e39a3d1d26fcc
+          path: app
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Install Windows native compiler
+        if: runner.os == 'Windows'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: false
+          install: mingw-w64-ucrt-x86_64-gcc
+      - name: Add Windows compiler to native PATH
+        if: runner.os == 'Windows'
+        shell: msys2 {0}
+        run: cygpath -w /ucrt64/bin >> "$GITHUB_PATH"
+      - name: Verify exact source and public assets
+        working-directory: app
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = ebad924cf844b01d244fd7b0d45e39a3d1d26fcc
+          python -c 'import hashlib,pathlib,zipfile; p=pathlib.Path("desktop-assets"); v=p/"VitaTranslate.vpk"; assert hashlib.sha256(v.read_bytes()).hexdigest()=="3662b034291d8e4914455b3cbfdbe65df49e6fe354539fffadfda5abb9cbf1f1"; z=zipfile.ZipFile(v); assert z.testzip() is None and not any(n.startswith("payload/") for n in z.namelist()); assert z.read("rc/plugin.suprx")== (p/"psv_translate_capture_v11.suprx").read_bytes()'
+          python -m pip install -r requirements-desktop.txt
+      - name: Build original macOS helper
+        if: runner.os == 'macOS'
+        working-directory: app
+        run: |
+          test "$(uname -m)" = arm64
+          mkdir -p build/host-index
+          d=translation-plugin/offline-db; o=translation-plugin/offline-manager
+          cc -std=c11 -O2 -Wall -Wextra -Werror "$o/index_cli.c" "$o/import_job.c" "$d/index.c" "$d/import.c" "$d/utf8.c" -lsqlite3 -o build/host-index/vt-offline-index
+          cp ../packaging/scripts/test_host_index.py scripts/
+          python scripts/test_host_index.py build/host-index/vt-offline-index
+      - name: Build Windows helper with existing host-only compatibility patch
+        if: runner.os == 'Windows'
+        working-directory: app
+        shell: bash
+        run: |
+          git apply ../packaging/scripts/windows-host-index.patch
+          cp ../packaging/scripts/{build_host_index,test_host_index}.py scripts/
+          python scripts/build_host_index.py --out build/host-index
+          python scripts/test_host_index.py build/host-index/vt-offline-index.exe
+          git restore -- translation-plugin/offline-db/import.c translation-plugin/offline-db/index.c translation-plugin/offline-manager/import_job.c translation-plugin/offline-manager/index_cli.c
+          rm translation-plugin/offline-db/host_fs.h
+          git diff --exit-code HEAD
+      - name: Verify unchanged application source and tests
+        working-directory: app
+        shell: bash
+        run: |
+          git diff --exit-code HEAD
+          python -m unittest discover -s translation-plugin -p 'test_*.py' -v
+          python -m unittest discover -s translation-plugin/native-capture -p 'test_*.py' -v
+          python -m unittest discover -s scripts -p 'test_desktop_logging.py' -v
+          python desktop.py --self-test
+      - name: Package macOS
+        if: runner.os == 'macOS'
+        working-directory: app
+        run: |
+          VT_INDEX_HELPER="$PWD/build/host-index/vt-offline-index" python scripts/package_desktop.py
+          codesign --verify --deep --strict dist/VitaTranslate.app
+          test -x dist/VitaTranslate.app/Contents/Resources/desktop-assets/vt-offline-index
+          dist/VitaTranslate.app/Contents/MacOS/VitaTranslate --self-test
+          mkdir -p release-output
+          ditto -c -k --sequesterRsrc --keepParent dist/VitaTranslate.app release-output/VitaTranslate-macOS-arm64.zip
+          unzip -tq release-output/VitaTranslate-macOS-arm64.zip
+      - name: Package Windows
+        if: runner.os == 'Windows'
+        working-directory: app
+        shell: pwsh
+        run: |
+          $env:VT_INDEX_HELPER = (Resolve-Path build/host-index/vt-offline-index.exe).Path
+          python scripts/package_desktop.py
+          if ($LASTEXITCODE -ne 0) { throw 'Packaging failed' }
+          $p = Start-Process -FilePath dist/VitaTranslate/VitaTranslate.exe -ArgumentList '--self-test' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "Desktop self-test failed: $($p.ExitCode)" }
+          if (-not (Test-Path dist/VitaTranslate/_internal/desktop-assets/vt-offline-index.exe)) { throw 'Missing index helper' }
+          New-Item -ItemType Directory -Force release-output
+          Compress-Archive -Path dist/VitaTranslate -DestinationPath release-output/VitaTranslate-Windows-x64.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VitaTranslate-${{ matrix.platform }}
+          path: app/release-output/*.zip
+          if-no-files-found: error
+  release:
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: VitaTranslate-*
+          path: release-output
+          merge-multiple: true
+      - name: Create draft owner test release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          cd release-output
+          test -s VitaTranslate-macOS-arm64.zip
+          test -s VitaTranslate-Windows-x64.zip
+          sha256sum *.zip > SHA256SUMS.txt
+          gh release create v1.0.0-pre4-gate-ebad924 *.zip SHA256SUMS.txt --target ebad924cf844b01d244fd7b0d45e39a3d1d26fcc --draft --prerelease --title 'Vita Translate Pre4 startup fix (ebad924)' --notes 'Owner test build of ebad924cf844b01d244fd7b0d45e39a3d1d26fcc. Original Pre4 font/labels/UI/manager preserved; only the offline worker startup gate and required plugin binaries changed. Both desktop apps use the same source and VPK. Windows index helper uses the existing host-only Unicode path compatibility patch on the separate packaging branch. v11 paths retained: remove previous Vita Translate v11 core/plugin entries and reboot before clean installation. No real pairing data bundled. Hardware validation and redistribution review remain pending.'
