@@ -4,15 +4,22 @@
 int main(void){
     VtcPrefs p=PREF_DEFAULT;
     for(unsigned x=0;x<=896;x++)for(unsigned y=0;y<=432;y+=16){
-        VtcLayout l={x,y,0,0,0,0};unsigned hx=vth_button_x(l);
-        assert(layout_valid(l)&&hx+64<=960&&(hx+64<=x||x+64<=hx));
-        assert(vth_touch_owner(l,p,hx+32,y+32,1,1,0,0,1)==10);
-        assert(vth_touch_owner(l,p,x+32,y+32,1,1,0,0,1)==2);
-        assert(vth_touch_owner(l,p,x+32,y+88,1,1,0,0,1)==4);
-        assert(vth_touch_owner(l,p,hx+32,y+32,1,1,0,1,1)==9);
-        assert(vth_touch_owner(l,p,hx+32,y+32,1,1,1,0,1)==5);
-        assert(vth_touch_owner(l,p,hx+32,y+32,1,1,0,0,0)!=10);
-        assert(vth_touch_owner(l,p,hx+32,y+32,0,1,0,0,1)==1);
+        VtcLayout l={x,y,0,0,0,0};unsigned hx=x>=72?x-72:x+72;
+        assert(layout_valid(l));
+        assert(prefs_owner(l,p,x+32,y+32,1,1,0,0)==2);
+        assert(prefs_owner(l,p,x+32,y+88,1,1,0,0)==4);
+        assert(prefs_owner(l,p,hx+32,y+32,1,0,0,0)==1);
+        assert(prefs_owner(l,p,hx+32,y+32,1,1,0,1)==9);
+        assert(prefs_owner(l,p,hx+32,y+32,1,1,1,0)==5);
     }
-    puts("hybrid button: 25116 anchor positions, independent touch targets, menu/selection precedence, hidden state PASS");return 0;
+    assert(vth_menu_action(1,730,55)==VTH_MENU_CLOSE);
+    assert(vth_menu_action(1,480,160)==VTH_MENU_AUTO);
+    assert(vth_menu_action(1,660,160)==VTH_MENU_QUERY);
+    assert(vth_menu_action(1,398,146)==VTH_MENU_AUTO);
+    assert(vth_menu_action(1,749,189)==VTH_MENU_QUERY);
+    assert(vth_menu_action(1,500,290)==VTH_MENU_NONE);
+    assert(vth_menu_action(1,568,160)==VTH_MENU_NONE);
+    assert(vth_menu_action(1,577,160)==VTH_MENU_NONE);
+    assert(vth_menu_action(0,600,160)==VTH_MENU_NONE);
+    puts("single floating translation button, gear, released old hit area, local settings targets PASS");return 0;
 }

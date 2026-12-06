@@ -109,7 +109,11 @@ int admin_request(unsigned action,const char *key,unsigned index,AdminStatus *st
     unsigned char req[195]={0},reply[66]={0};unsigned n=69;int rc=-1;
     if(action!=1&&action!=3&&action!=4)return -1;
 #ifdef PSV_DESKTOP
+#ifdef VTC_RELEASE_PRE2
+    if(vtc_network_load("ux0:data/vitatranslate-admin.v11.bin",&network)<0)return -1;
+#else
     if(vtc_network_load("ux0:data/vitatranslate-admin.bin",&network)<0)return -1;
+#endif
 #endif
     memcpy(req,"VTK2",4);memcpy(req+4,ADMIN_TOKEN,64);req[68]=" GAUD"[action];
     if(key)return -1;

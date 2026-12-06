@@ -32,6 +32,12 @@
 #include "hybrid_local.h"
 #include "hybrid_font.h"
 #include "hybrid_skip.h"
+#ifdef VTH_GENERIC_HOOKS
+#include "../offline-db/broker_core.h"
+#ifdef VTH_POLICY
+#include "../offline-db/broker_client.h"
+#endif
+#endif
 #endif
 #ifdef PSV_REMOTE
 #include <psp2/kernel/rng.h>
@@ -51,7 +57,11 @@ static int prepare_network(void){
     unsigned char *dst=(unsigned char*)&network;
     for(unsigned i=0;i<sizeof(network);i++)dst[i]=src[i];
     if(vtc_network_valid(&network)==0)return 0;
+#ifdef VTH_PERSIST
+    return vtc_network_load("ux0:data/vitatranslate-network.v11.bin",&network);
+#else
     return vtc_network_load("ux0:data/vitatranslate-network.bin",&network);
+#endif
 }
 #define VTC_TOKEN network.token
 #define REMOTE_HOST network.host
@@ -99,7 +109,13 @@ static int owned_net;
 static uint32_t stage;
 #ifdef VTH_OFFLINE_TRIAL
 static SceUID hook_worker=-1;
-static unsigned hook_button,hook_mode=VTH_AUTO,hook_request,hook_notice;
+static unsigned hook_available,hook_has_line,hook_mode=VTH_AUTO,hook_request,hook_notice;
+#ifdef VTH_PERSIST
+static uint32_t policy_generation;
+static unsigned startup_mode=VTH_AUTO,startup_fuzzy;
+static int startup_policy_rc;
+static unsigned prefs_status; /* 0 pending/default, 1 saved, 2 error */
+#endif
 enum { HD_NONE,HD_MEMORY,HD_CORE,HD_PACK,HD_DB,HD_SITE,HD_QUERY,HD_LOCK };
 static unsigned hook_failure;
 static uint32_t hook_detail;
@@ -212,6 +228,23 @@ static void touch_action(unsigned who){
 /* The modal is fixed and uses explicit, generously sized touch targets. */
 static void menu_action(int x,int y){
     if(vtc_inside(x,y,690,36,86,44)){menu=0;return;}
+#ifdef VTH_OFFLINE_TRIAL
+    unsigned action=vth_menu_action(menu,x,y);
+    if(action==VTH_MENU_AUTO||action==VTH_MENU_QUERY){
+        if(sceKernelLockLwMutex(&panel_lock,1,0)>=0){
+            if(__atomic_load_n(&hook_available,__ATOMIC_ACQUIRE)&&hybrid.pack_ready&&hybrid.compatible){
+                if(action==VTH_MENU_QUERY){if(hybrid.dialogue&&(hybrid.mode==VTH_AUTO||hybrid.mode==VTH_MANUAL)){__atomic_store_n(&hook_request,1,__ATOMIC_RELEASE);menu=0;}}
+                else {VthMode mode=hybrid.mode==VTH_AUTO?VTH_MANUAL:VTH_AUTO;vth_configure(&hybrid,mode,1,1,hybrid.pack_generation);__atomic_store_n(&hook_mode,mode,__ATOMIC_RELEASE);__atomic_store_n(&hook_request,0,__ATOMIC_RELEASE);subtitle_update();
+#ifdef VTH_PERSIST
+                    settings_revision++;
+#endif
+                }
+            }
+            sceKernelUnlockLwMutex(&panel_lock,1);
+        }
+        return;
+    }
+#endif
     if(vtc_inside(x,y,218,92,170,44)){
         if(layout_has_region(layout)){use_region=1;settings_revision++;}
         else {menu=0;selecting=1;draft=layout;subtitle_hide();}
@@ -250,16 +283,6 @@ static void gesture_end(unsigned id,uint64_t stamp){
     else if(gesture_kind==6 && (prefs.px!=prefs_origin.px||prefs.py!=prefs_origin.py))settings_revision++;
     else if(gesture_kind==7 && (prefs.pw!=prefs_origin.pw||prefs.ph!=prefs_origin.ph)){settings_revision++;request_reflow();}
     else if(gesture_kind==9 && !moved)menu_action(gesture_x,gesture_y);
-#ifdef VTH_OFFLINE_TRIAL
-    else if(gesture_kind==10&&!moved&&__atomic_load_n(&hook_button,__ATOMIC_ACQUIRE)){
-        if(held<VTC_HOLD_US)__atomic_store_n(&hook_request,1,__ATOMIC_RELEASE);
-        else if(sceKernelLockLwMutex(&panel_lock,1,0)>=0){
-            VthMode m=hybrid.mode==VTH_AUTO?VTH_MANUAL:hybrid.mode==VTH_MANUAL?VTH_PAUSED:VTH_AUTO;
-            if(hybrid.pack_ready&&hybrid.compatible){vth_configure(&hybrid,m,1,1,hybrid.pack_generation);__atomic_store_n(&hook_mode,(unsigned)m,__ATOMIC_RELEASE);__atomic_store_n(&hook_request,0,__ATOMIC_RELEASE);__atomic_store_n(&hook_notice,hybrid.dialogue?1u:0u,__ATOMIC_RELEASE);subtitle_update();}
-            sceKernelUnlockLwMutex(&panel_lock,1);
-        }
-    }
-#endif
     gesture=-1;dragging=0;
 }
 static void filter_touch(SceUInt32 port,SceTouchData *data,int n,SceUInt32 capacity){
@@ -283,11 +306,7 @@ static void filter_touch(SceUInt32 port,SceTouchData *data,int n,SceUInt32 capac
                 seen[id]=1;
                 if(!active[id]){
                     /* Vita front panel reports 1920 x 1088 touch coordinates. */
-#ifdef VTH_OFFLINE_TRIAL
-                    owner[id]=(uint8_t)vth_touch_owner(layout,prefs,r->x/2,r->y/2,touch_initialized&&drawn,subtitle_visible(),selecting,menu,__atomic_load_n(&hook_button,__ATOMIC_ACQUIRE));
-#else
                     owner[id]=(uint8_t)prefs_owner(layout,prefs,r->x/2,r->y/2,touch_initialized&&drawn,subtitle_visible(),selecting,menu);
-#endif
                     if(owner[id]>=2)gesture_begin(id,owner[id],r->x/2,r->y/2,d->timeStamp);
                 }
                 active[id]=1;
@@ -378,8 +397,18 @@ static void draw_menu(const SceDisplayFrameBuf *f,VtcPrefs p,VtcLayout v,int reg
     tile(f,218,92,170,44,label_region_use,region_active&&layout_has_region(v)?0xff786022u:0xff493e32u);
     tile(f,398,92,170,44,label_full,region_active&&layout_has_region(v)?0xff493e32u:0xff786022u);
     tile(f,578,92,172,44,label_region_edit,0xff493e32u);
+#ifdef VTH_OFFLINE_TRIAL
+    unsigned hm=__atomic_load_n(&hook_mode,__ATOMIC_ACQUIRE),notice=__atomic_load_n(&hook_notice,__ATOMIC_ACQUIRE),why=__atomic_load_n(&hook_failure,__ATOMIC_ACQUIRE),available=__atomic_load_n(&hook_available,__ATOMIC_ACQUIRE),has_line=__atomic_load_n(&hook_has_line,__ATOMIC_ACQUIRE);
+    VtcLabel fail=why==HD_MEMORY?label_hook_mem:why==HD_CORE?label_hook_core:why==HD_PACK?label_hook_pack:why==HD_DB?label_hook_db:why==HD_SITE?label_hook_site:why==HD_QUERY?label_hook_query:label_hook_fail;
+    VtcLabel sub=why?fail:hm==VTH_OFF?label_hook_disabled:hm==VTH_PAUSED?label_hook_paused:!available?label_hook_wait:!has_line?label_hook_wait:notice==2?label_hook_miss:label_hook_ready;
+    label(f,218,149,label_hook_settings,0xfff7f7f7u);
+    label(f,218,174,sub,0xffd8c6a7u);
+    tile(f,398,146,170,44,available&&hm==VTH_AUTO?label_hook_auto_on:label_hook_auto_off,available&&hm==VTH_AUTO?0xff42652au:0xff493e32u);
+    tile(f,578,146,172,44,label_hook_translate,available&&has_line&&(hm==VTH_AUTO||hm==VTH_MANUAL)?0xff42652au:0xff555555u);
+#else
     label(f,218,156,label_input,0xfff7f7f7u);
     center_label(f,420,146,330,44,label_image,0xfff7f7f7u);
+#endif
     label(f,218,210,label_effort,0xfff7f7f7u);
     VtcLabel options[]={label_none,label_low,label_medium,label_high};
     for(unsigned i=0;i<4;i++)tile(f,402+i*88,200,82,44,options[i],p.effort==i?0xff786022u:0xff493e32u);
@@ -389,8 +418,14 @@ static void draw_menu(const SceDisplayFrameBuf *f,VtcPrefs p,VtcLayout v,int reg
     tile(f,548,310,202,44,p.light?label_light:label_dark,0xff493e32u);
     tile(f,218,364,532,44,label_reset_short,0xff493e32u);
     label(f,218,424,label_hint,0xffd8c6a7u);
+#ifdef VTH_PERSIST
+    unsigned ps=__atomic_load_n(&prefs_status,__ATOMIC_ACQUIRE);
+    VtcLabel pl=ps==2?label_prefs_failed:settings_revision!=settings_saved?label_prefs_pending:label_prefs_saved;
+    if(ps||settings_revision!=settings_saved)label(f,750-pl.w,446,pl,ps==2?0xffe5a064u:0xffd8c6a7u);
+#endif
 #ifdef VTH_OFFLINE_TRIAL
-    if(__atomic_load_n(&hook_failure,__ATOMIC_ACQUIRE)){
+    unsigned failure=__atomic_load_n(&hook_failure,__ATOMIC_ACQUIRE);
+    if(failure){
         uint32_t d=__atomic_load_n(&hook_detail,__ATOMIC_ACQUIRE);
         VtcLabel hex[]={label_hex0,label_hex1,label_hex2,label_hex3,label_hex4,label_hex5,label_hex6,label_hex7,label_hex8,label_hex9,label_hexa,label_hexb,label_hexc,label_hexd,label_hexe,label_hexf};
         label(f,218,446,label_hook_diag,0xfff7f7f7u);
@@ -465,18 +500,6 @@ static int display_submit(const SceDisplayFrameBuf *f,SceDisplaySetBufSync sync)
                     rect(dstf,bx,by,VTC_BUTTON_W,VTC_BUTTON_H,dragging_now?0xff55ff55u:0xffeeeeeeu);
                     rect(dstf,bx+2,by+2,VTC_BUTTON_W-4,VTC_BUTTON_H-4,color);
                     center_label(dstf,bx,by,64,64,mode==1?label_working:label_translate,0xffffffffu);
-#ifdef VTH_OFFLINE_TRIAL
-                    if(!selecting_now&&__atomic_load_n(&hook_button,__ATOMIC_ACQUIRE)){
-                        unsigned hx=vth_button_x(v),hm=__atomic_load_n(&hook_mode,__ATOMIC_ACQUIRE),notice=__atomic_load_n(&hook_notice,__ATOMIC_ACQUIRE);
-                        rect(dstf,hx,by,64,64,0xffeeeeeeu);
-                        rect(dstf,hx+2,by+2,60,60,notice>=2?0xff4040a0u:hm==VTH_PAUSED?0xff555555u:0xff42652au);
-                        center_label(dstf,hx,by+2,64,30,label_hook,0xffffffffu);
-                        unsigned why=__atomic_load_n(&hook_failure,__ATOMIC_ACQUIRE);
-                        VtcLabel fail=why==HD_MEMORY?label_hook_mem:why==HD_CORE?label_hook_core:why==HD_PACK?label_hook_pack:why==HD_DB?label_hook_db:why==HD_SITE?label_hook_site:why==HD_QUERY?label_hook_query:label_hook_fail;
-                        VtcLabel sub=notice==3?fail:hm==VTH_PAUSED?label_hook_pause:notice==2?label_hook_miss:hm==VTH_MANUAL?label_hook_manual:notice==0?label_hook_wait:label_hook_auto;
-                        center_label(dstf,hx,by+33,64,28,sub,0xffffffffu);
-                    }
-#endif
                     painted=1;
                     unsigned rx=bx+11,ry=by+VTC_REGION_OFFSET;
                     if(selecting_now)tile(dstf,rx,ry,VTC_REGION_SIZE,VTC_REGION_SIZE,label_cancel,0xff493e32u);
@@ -536,7 +559,9 @@ static int net_ready(void) {
     return READY(sceNetSocket)&&READY(sceNetInit)&&READY(sceNetTerm)&&READY(sceNetSetsockopt)&&READY(sceNetConnect)&&READY(sceNetGetsockopt)&&READY(sceNetSend)&&READY(sceNetRecv)&&READY(sceNetSocketClose)&&READY(sceNetEpollCreate)&&READY(sceNetEpollControl)&&READY(sceNetEpollWait)&&READY(sceNetEpollDestroy);
 }
 static void put_u32(uint8_t *p,uint32_t n){for(unsigned i=0;i<4;i++)p[i]=(uint8_t)(n>>(24-i*8));}
+#if !defined(VTH_PERSIST) || !defined(PSV_REMOTE)
 static uint32_t get_u32(const uint8_t *p){return ((uint32_t)p[0]<<24)|((uint32_t)p[1]<<16)|((uint32_t)p[2]<<8)|p[3];}
+#endif
 static int free_user(void) {
     SceKernelFreeMemorySizeInfo i={0};i.size=sizeof(i);
     return sceKernelGetFreeMemorySize(&i)<0 ? -1 : i.size_user;
@@ -708,6 +733,22 @@ static int init_title(void){
 }
 /* Persist on the Mac by title; no attempt to write game savedata. Only the
    worker performs socket I/O; do not hold input/render locks while waiting. */
+#ifdef VTH_PERSIST
+static int sync_local_prefs(int save){
+    uint32_t a[18]={0};unsigned revision;
+    if(sceKernelLockLwMutex(&touch_lock,1,0)<0)return -1;
+    if(gesture>=0||selecting){sceKernelUnlockLwMutex(&touch_lock,1);return -1;}
+    revision=settings_revision;
+    if(save){const uint32_t values[]={layout.bx,layout.by,layout.x,layout.y,layout.w,layout.h,prefs.px,prefs.py,prefs.pw,prefs.ph,prefs.font,100,prefs.light,prefs.input,prefs.effort,(unsigned)!!use_region,__atomic_load_n(&hook_mode,__ATOMIC_ACQUIRE),policy_generation};memcpy(a,values,sizeof(a));}
+    sceKernelUnlockLwMutex(&touch_lock,1);
+    int rc=vtb_client_prefs(a,save);if(rc){__atomic_store_n(&prefs_status,rc==VTB_NO_SELECTION&&!save?0u:2u,__ATOMIC_RELEASE);return rc;}
+    if(sceKernelLockLwMutex(&touch_lock,1,0)<0)return -1;
+    if(save)settings_saved=revision;
+    else if(!settings_revision&&gesture<0&&!selecting){layout=(VtcLayout){a[0],a[1],a[2],a[3],a[4],a[5]};prefs=(VtcPrefs){a[6],a[7],a[8],a[9],a[10],a[11],a[12],a[13],a[14]};use_region=a[15];if(!startup_policy_rc&&a[17]==policy_generation&&startup_mode!=VTH_OFF&&a[16]!=VTH_OFF)startup_mode=a[16];}
+    __atomic_store_n(&prefs_status,1u,__ATOMIC_RELEASE);
+    sceKernelUnlockLwMutex(&touch_lock,1);return 0;
+}
+#else
 static int sync_layout(int save){
     if(!title_id[0])return -1;
     VtcLayout v;VtcPrefs pp;unsigned revision;
@@ -738,6 +779,7 @@ static int sync_layout(int save){
     sceKernelUnlockLwMutex(&touch_lock,1);
     return 0;
 }
+#endif
 static int transmit(const uint8_t *pixels,const VtcInfo *info,int s,unsigned input,unsigned effort) {
     uint64_t start=(uint64_t)sceKernelGetSystemTimeWide(),until=start+VTC_TIMEOUT;
     if(connect_socket(s,until)<0)return -1;
@@ -843,6 +885,7 @@ static void local_poll_line(void){
     if(local_line_id!=UINT32_MAX){
         memcpy(local_line,local_latest,n);local_line_len=n;
         vth_dialogue(&hybrid,++local_line_id);
+        __atomic_store_n(&hook_has_line,1,__ATOMIC_RELEASE);
         vth_skip_changed(&local_skip,(uint64_t)sceKernelGetSystemTimeWide());
     }
     sceKernelUnlockLwMutex(&panel_lock,1);
@@ -870,7 +913,17 @@ static int local_thread(SceSize args,void *argp){
     (void)args;(void)argp;
     int ready=0,site=0;
     if(!running||!ui_enabled)goto done;
-    __atomic_store_n(&hook_button,1,__ATOMIC_RELEASE);
+    unsigned initial_mode=VTH_AUTO,fuzzy=0;
+#ifdef VTH_POLICY
+#ifdef VTH_PERSIST
+    int policy_rc=startup_policy_rc;initial_mode=startup_mode;fuzzy=startup_fuzzy;
+#else
+    int policy_rc=vtb_client_policy(&initial_mode,&fuzzy);if(policy_rc){hook_diagnose(HD_CORE,policy_rc);goto done;}
+#endif
+    if(policy_rc){hook_diagnose(HD_CORE,policy_rc);goto done;}
+    __atomic_store_n(&hook_mode,initial_mode,__ATOMIC_RELEASE);
+    if(initial_mode==VTH_OFF){hook_diagnose(HD_NONE,0);goto done;}
+#endif
     int mem=free_user();
     if(!vtc_fits(mem,VTO_GAME_HEAP_BYTES)){hook_diagnose(HD_MEMORY,mem);goto done;}
     if(!vto_game_open(&local_db,"ux0:data/VitaTranslateOffline",title_id,1)){
@@ -878,11 +931,13 @@ static int local_thread(SceSize args,void *argp){
         hook_diagnose(reason,local_db.detail?local_db.detail:-(int)local_db.state);goto done;
     }
     ready=1;
+    local_db.worker.fuzzy=fuzzy;
     if(!running)goto done;
     int sr=vth_site_open(title_id);if(sr!=VTH_SITE_ACTIVE){hook_diagnose(HD_SITE,sr);goto done;}
     site=1;
     if(sceKernelLockLwMutex(&panel_lock,1,0)<0){hook_diagnose(HD_LOCK,-1);goto done;}
-    vth_configure(&hybrid,VTH_AUTO,1,1,local_db.generation);subtitle_update();
+    vth_configure(&hybrid,(VthMode)initial_mode,1,1,local_db.generation);subtitle_update();
+    __atomic_store_n(&hook_available,1,__ATOMIC_RELEASE);
     sceKernelUnlockLwMutex(&panel_lock,1);
     while(running&&vtc_fits(free_user(),0)){
         local_poll_line();VthTicket t={0};VtcPrefs p;
@@ -912,6 +967,8 @@ static int local_thread(SceSize args,void *argp){
     }
     if(running)hook_diagnose(HD_MEMORY,free_user());
 done:
+    __atomic_store_n(&hook_available,0,__ATOMIC_RELEASE);
+    __atomic_store_n(&hook_has_line,0,__ATOMIC_RELEASE);
     if(sceKernelLockLwMutex(&panel_lock,1,0)>=0){vth_configure(&hybrid,VTH_OFF,0,0,0);subtitle_update();sceKernelUnlockLwMutex(&panel_lock,1);}
     __atomic_store_n(&hook_notice,3,__ATOMIC_RELEASE);
     /* Broker CLOSE must be executed by its owner thread. If site release
@@ -984,14 +1041,26 @@ static int poll_command(void) {
 static int thread_main(SceSize args,void *argp) {
     (void)args;(void)argp;report(1,0);
     sceKernelDelayThread(1500000);
+    int has_title=init_title()==0;
+#ifdef VTH_PERSIST
+    if(has_title){startup_policy_rc=vtb_client_policy_revision(&startup_mode,&startup_fuzzy,&policy_generation);sync_local_prefs(0);__atomic_store_n(&hook_mode,startup_mode,__ATOMIC_RELEASE);}
+#endif
     int ui_rc=install_ui();report(ui_rc<0?43:44,ui_rc);
 #ifdef PSV_DESKTOP
     network_ready=prepare_network()==0;
     if(!network_ready)report(50,-1);
 #endif
-    int has_title=init_title()==0,loaded=0;
+#ifndef VTH_PERSIST
+    int loaded=0;
+#endif
 #ifdef VTH_OFFLINE_TRIAL
-    if(running&&ui_rc>=0&&has_title&&!memcmp(title_id,"PCSG01157",10)&&vtc_fits(free_user(),64*1024)){
+    if(running&&ui_rc>=0&&has_title&&
+#ifdef VTH_GENERIC_HOOKS
+       vtb_title_allowed(title_id)&&
+#else
+       !memcmp(title_id,"PCSG01157",10)&&
+#endif
+       vtc_fits(free_user(),64*1024)){
         hook_worker=sceKernelCreateThread("vtHook",local_thread,0x10000100,64*1024,0,0,0);
         if(hook_worker>=0&&sceKernelStartThread(hook_worker,0,0)<0){sceKernelDeleteThread(hook_worker);hook_worker=-1;}
     }
@@ -1000,6 +1069,13 @@ static int thread_main(SceSize args,void *argp) {
     /* If touch UI unavailable the existing Mac-triggered path remains usable. */
     unsigned ticks=0;
     while(running) {
+#ifdef VTH_PERSIST
+        uint64_t stamp=(uint64_t)sceKernelGetSystemTimeWide();
+        if(has_title&&settings_revision!=settings_saved&&stamp>=next_sync){
+            int rc=sync_local_prefs(1);report(45,rc);
+            next_sync=stamp+500000u;
+        }
+#endif
         if(touch_request && ui_enabled){
 #ifdef PSV_DESKTOP
             if(!network_ready){network_ready=prepare_network()==0;}
@@ -1013,6 +1089,7 @@ static int thread_main(SceSize args,void *argp) {
             if(sceKernelLockLwMutex(&panel_lock,1,0)>=0){if(hybrid.shown.source==VTH_AI){job=shown_ai_job;reflow=vth_reflow_begin(&hybrid);}sceKernelUnlockLwMutex(&panel_lock,1);}
             if(reflow.id&&job&&poll_result(job,(VthTicket){0},reflow)!=1)report(49,-1);
         }
+#ifndef VTH_PERSIST
         uint64_t now=(uint64_t)sceKernelGetSystemTimeWide();
 #ifdef PSV_DESKTOP
         if(!network_ready){sceKernelDelayThread(100000);continue;}
@@ -1028,6 +1105,7 @@ static int thread_main(SceSize args,void *argp) {
                 next_sync=now+10000000u;
             }
         }
+#endif
         #ifndef PSV_REMOTE
         if(!ui_enabled && ticks++%50==0)poll_command();
         #else
@@ -1035,6 +1113,9 @@ static int thread_main(SceSize args,void *argp) {
         #endif
         sceKernelDelayThread(100000);
     }
+#ifdef VTH_PERSIST
+    if(has_title&&settings_revision!=settings_saved)sync_local_prefs(1);
+#endif
     return 0;
 }
 int module_start(SceSize argc,const void *args) {

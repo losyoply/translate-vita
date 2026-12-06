@@ -1,9 +1,17 @@
 from pathlib import Path
+import os
 from PIL import Image, ImageDraw, ImageFont
 
 root=Path('build');root.mkdir(exist_ok=True)
 fontpath='/System/Library/Fonts/STHeiti Medium.ttc'
 labels={
+    'st_preview':('整合預覽：點選遊戲管理翻譯包；插件設定唯讀。',21),
+    'rc_setup':('首次設定：確認安裝元件與規則庫。',22),
+    'rc_restart':('安裝完成，請重新啟動 PSV 一次。',22),
+    'rc_ask':('設定 Vita Translate？',30),
+    'rc_explain':('自動安裝插件、核心與內建 Hook 規則庫。',21),
+    'rc_backup':('保留翻譯包與配對，備份設定；完成後重啟。',21),
+    'rc_pair_required':('請由桌面端匯出相同配對的新版 VPK。',22),
     'heading':('Vita Translate',36),'subheading':('遊戲翻譯管理中心  ·  v0.9.6',22),
     'on':('啟用',23),'off':('關閉',23),'rescan':('重新掃描',24),'prev':('上一頁',22),'next':('下一頁',22),
     'apply':('套用設定',24),'cancel':('取消',24),'confirm':('確認套用',24),
@@ -58,6 +66,14 @@ labels={
     'pool_manual':('固定順序輪詢全部已儲存的 Key。',21),
     'pool_pc':('新增 Key 請在電腦端操作。',21),
 }
+if os.environ.get('VT_RELEASE_RC')=='1':
+    labels.update({'subheading':('遊戲翻譯管理中心  ·  v1.0 RC1',22),'st_ready':('點選遊戲管理；右側切換插件，再套用。',22),'st_missing':('找不到遊戲翻譯插件。',22),'st_payload':('安裝元件驗證失敗，既有資料保留。',22)})
+if os.environ.get('VT_RELEASE_PRE1')=='1':
+    labels['subheading']=('遊戲翻譯管理中心  ·  v1.0 Pre1',22)
+if os.environ.get('VT_RELEASE_PRE2')=='1':
+    labels['subheading']=('遊戲翻譯管理中心  ·  v1.0 Pre2',22)
+if os.environ.get('VT_RELEASE_PRE3')=='1':
+    labels['subheading']=('遊戲翻譯管理中心  ·  v1.0 Pre3',22)
 out=['#ifndef VT_MANAGER_LABELS','#define VT_MANAGER_LABELS','#include <stdint.h>',
      'typedef struct {unsigned w,h;const uint8_t *bits;} Label;']
 for name,(s,size) in labels.items():

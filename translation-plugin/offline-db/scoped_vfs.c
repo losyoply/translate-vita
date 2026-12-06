@@ -97,7 +97,8 @@ static int read_file(sqlite3_file *f,void *buf,int n,sqlite3_int64 off){VFile *v
     if(avail){int rc=vtb_client_read(buf,avail,(uint32_t)off);stats.read_calls++;if(rc)return fail(rc,SQLITE_IOERR_READ);stats.read_bytes+=avail;}
     if(avail<(unsigned)n){memset((char*)buf+avail,0,(unsigned)n-avail);return SQLITE_IOERR_SHORT_READ;}return SQLITE_OK;
 #else
-    if(n<0||off<0||!seek(v,off))return SQLITE_IOERR_READ;int done=0;
+    if(n<0||off<0||!seek(v,off))return SQLITE_IOERR_READ;
+    int done=0;
     while(done<n){int r;
 #ifdef VTO_VITA
         r=sceIoRead(v->fd,(char*)buf+done,n-done);

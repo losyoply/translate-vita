@@ -20,6 +20,7 @@ elif sys.platform=='darwin' and not any(arg in sys.argv for arg in ('--worker-ap
     if MANAGED:
         os.environ['VITATRANSLATE_DATA']=str(existing)
 import desktop_core as core
+import offline_index
 
 def worker():
     core.initialize()
@@ -51,7 +52,11 @@ def main():
     services=core.BackgroundServices() if MANAGED else core.Services()
     root=tk.Tk()
     if '--ui-smoke-test' in sys.argv:root.withdraw()
-    root.title('Vita Translate Desktop · 0.9.7 Alpha.3')
+    unified=(core.RESOURCE/'desktop-assets'/'psv_translate_capture_v11.suprx').is_file()
+    index_helper=offline_index.helper_path(core.RESOURCE)
+    index_supported=unified and index_helper.is_file()
+    release_version='1.0 Pre4' if index_supported else '1.0 Pre3' if unified else '0.9.7 Alpha.3'
+    root.title('Vita Translate Desktop · '+release_version)
     root.geometry('1080x750')
     root.minsize(960,690)
     C={'bg':'#f4f6fa','paper':'#ffffff','ink':'#182436','muted':'#61718a','line':'#dce3ee','nav':'#162337','navtext':'#b9c7db','navactive':'#304664','accent':'#4169df','hover':'#3256c5','soft':'#e8edfc','green':'#167c62'}
@@ -80,7 +85,7 @@ def main():
     tk.Label(brand,text='Vita Translate',font=('TkDefaultFont',17,'bold'),bg=C['nav'],fg='white').pack(anchor='w',pady=(11,3))
     tk.Label(sidebar,text='工作台',font=('TkDefaultFont',11,'bold'),bg=C['nav'],fg=C['navtext']).pack(anchor='w',padx=22,pady=(0,8))
     nav=tk.Frame(sidebar,bg=C['nav']);nav.pack(fill='x',padx=12)
-    tk.Label(sidebar,text='DESKTOP · ALPHA',font=('TkDefaultFont',10,'bold'),bg=C['nav'],fg=C['navtext']).pack(side='bottom',anchor='w',padx=22,pady=24)
+    tk.Label(sidebar,text='DESKTOP · PREVIEW' if unified else 'DESKTOP · ALPHA',font=('TkDefaultFont',10,'bold'),bg=C['nav'],fg=C['navtext']).pack(side='bottom',anchor='w',padx=22,pady=24)
     frame=tk.Frame(root,bg=C['bg']);frame.pack(side='left',fill='both',expand=True,padx=28,pady=24)
     heading=tk.StringVar();subheading=tk.StringVar()
     tk.Label(frame,textvariable=heading,font=('TkDefaultFont',25,'bold'),bg=C['bg'],fg=C['ink']).pack(anchor='w')
@@ -88,18 +93,24 @@ def main():
     status=tk.StringVar(value='正式服務設定已連結；關閉 App 不會停止翻譯' if MANAGED else '請先完成 API 與連線設定')
     footer=tk.Frame(frame,bg=C['bg']);footer.pack(side='bottom',fill='x',pady=(12,0))
     tk.Label(footer,textvariable=status,font=('TkDefaultFont',11),bg=C['bg'],fg=C['muted'],wraplength=770,justify='left').pack(side='left')
-    tk.Label(footer,text='v0.9.7 Alpha.3',font=('TkDefaultFont',10),bg=C['bg'],fg=C['muted']).pack(side='right')
+    tk.Label(footer,text='v'+release_version,font=('TkDefaultFont',10),bg=C['bg'],fg=C['muted']).pack(side='right')
     pages=tk.Frame(frame,bg=C['line'],padx=1,pady=1);pages.pack(fill='both',expand=True)
     pages.grid_rowconfigure(0,weight=1);pages.grid_columnconfigure(0,weight=1)
-    home,net,keys,install,prompt_tab,help_tab=[ttk.Frame(pages,padding=22) for _ in range(6)]
+    home,net,keys,install,prompt_tab,help_tab,advanced_tab,index_tab=[ttk.Frame(pages,padding=22) for _ in range(8)]
     nav_buttons={}
     def navigate(page,title,subtitle):
         page.tkraise();heading.set(title);subheading.set(subtitle)
         for p,b in nav_buttons.items():b.configure(bg=C['navactive'] if p==page else C['nav'],fg='white' if p==page else C['navtext'])
-    entries=[(home,'總覽','翻譯工作台','管理翻譯服務'),(keys,'API 金鑰','API 金鑰','管理 Groq 或自訂 API'),(net,'連線設定','連線設定','選擇區域網路或遠端連線'),(install,'PSV 安裝','PSV 安裝','匯出專屬安裝檔並啟用遊戲'),(prompt_tab,'編輯prompt','編輯prompt','自訂傳送給ai的提示詞'),(help_tab,'使用說明','使用說明','快速入門與疑難排解')]
+    entries=[(home,'總覽','翻譯工作台','選擇翻譯方式' if unified else '管理翻譯服務'),(install,'PSV 安裝','PSV 安裝','取得安裝檔並啟用遊戲'),(keys,'API 金鑰','API 金鑰','管理 Groq 或自訂 API'),(net,'連線設定','連線設定','選擇區域網路或遠端連線'),(prompt_tab,'翻譯偏好','翻譯偏好','自訂傳送給ai的提示詞'),(help_tab,'使用說明','使用說明','快速入門與疑難排解'),(advanced_tab,'進階設定','進階設定','字型預覽與資料夾')]
+    if index_supported:entries.insert(2,(index_tab,'離線索引','離線索引','在電腦上建立 PSV 可用的翻譯包索引'))
+    def go(page):
+        entry=next(e for e in entries if e[0]==page)
+        navigate(page,entry[2],entry[3])
     for page,name,title,subtitle in entries:
+        if page in (keys,help_tab):
+            tk.Label(nav,text='AI 翻譯' if page==keys else '其他',font=('TkDefaultFont',10,'bold'),bg=C['nav'],fg=C['navtext'],anchor='w',padx=12).pack(fill='x',pady=(13,3))
         page.grid(row=0,column=0,sticky='nsew')
-        b=tk.Label(nav,text='  '+name,anchor='w',font=('TkDefaultFont',13,'bold'),bg=C['nav'],fg=C['navtext'],relief='flat',bd=0,highlightthickness=0,padx=12,pady=12,cursor='hand2',takefocus=True)
+        b=tk.Label(nav,text='  '+name,anchor='w',font=('TkDefaultFont',13,'bold'),bg=C['nav'],fg=C['navtext'],relief='flat',bd=0,highlightthickness=0,padx=12,pady=7 if index_supported else 9,cursor='hand2',takefocus=True)
         action=lambda event,p=page,t=title,s=subtitle:navigate(p,t,s)
         for event in ('<Button-1>','<Return>','<space>'):b.bind(event,action)
         b.pack(fill='x',pady=3);nav_buttons[page]=b
@@ -142,20 +153,50 @@ def main():
             if not messagebox.askyesno('停止服務','變更連線設定前需要停止現有服務。繼續？',parent=root):return False
             services.stop()
         return True
-    # Home
+    # Home: offline is independent of the desktop AI service.
+    if unified:
+        line(home,'選擇你想使用的翻譯方式，兩種方式可以同時使用。')
+        offline_card=ttk.Frame(home);offline_card.pack(fill='x',pady=(0,4))
+        ttk.Label(offline_card,text='本機離線翻譯',style='Sub.TLabel').pack(anchor='w')
+        line(offline_card,'使用預先翻譯好的遊戲文本，自動顯示字幕。')
+        offline_features=ttk.Frame(offline_card);offline_features.pack(fill='x',pady=(0,2))
+        for i,feature in enumerate(('不需要網路','不需要 API Key','電腦可以關機','支援自動翻譯')):
+            ttk.Label(offline_features,text='✓  '+feature,foreground=C['green']).grid(row=i//2,column=i%2,sticky='w',padx=(0,28),pady=0)
+        offline_row=ttk.Frame(offline_card);offline_row.pack(fill='x',pady=4)
+        offline_button=btn(offline_row,'取得 PSV 安裝檔（VPK）',lambda:go(install),style='Primary.TButton');offline_button.pack(side='left')
+        btn(offline_row,'離線使用說明',lambda:go(install)).pack(side='left',padx=8)
+        if index_supported:
+            index_home_button=btn(offline_row,'建立索引',lambda:go(index_tab));index_home_button.pack(side='left')
+        ttk.Label(offline_card,text='需要相容的 Hook 規則及遊戲翻譯包。',style='Muted.TLabel').pack(anchor='w',pady=(3,0))
+        ttk.Separator(home,orient='horizontal').pack(fill='x',pady=(2,7))
     service_row=ttk.Frame(home);service_row.pack(fill='x')
-    ttk.Label(service_row,text='翻譯服務',style='Sub.TLabel').pack(side='left')
+    ttk.Label(service_row,text='AI 即時翻譯' if unified else '翻譯服務',style='Sub.TLabel').pack(side='left')
     service_label=tk.StringVar(value='未啟動')
     service_badge=tk.Label(service_row,textvariable=service_label,font=('TkDefaultFont',11,'bold'),bg=C['bg'],fg=C['muted'],padx=10,pady=6)
     service_badge.pack(side='right')
-    bar=ttk.Frame(home);bar.pack(fill='x',pady=8)
+    if unified:
+        line(home,'截取遊戲畫面，使用 AI 即時翻譯，不必事先準備翻譯包。')
+        ai_status=tk.StringVar(value='API 尚未設定　｜　連線尚未設定')
+        ttk.Label(home,textvariable=ai_status,style='Muted.TLabel').pack(anchor='w',pady=(0,6))
+        ai_setup_row=ttk.Frame(home);ai_setup_row.pack(fill='x',pady=(0,3))
+        def ai_next():
+            if not core.api_configured():go(keys)
+            elif not saved_cfg.get('mode'):go(net)
+            else:go(install)
+        ai_setup_button=btn(ai_setup_row,'開始設定 AI 翻譯',ai_next,style='Primary.TButton');ai_setup_button.pack(side='left')
+        btn(ai_setup_row,'API 設定',lambda:go(keys)).pack(side='left',padx=6)
+        btn(ai_setup_row,'連線設定',lambda:go(net)).pack(side='left')
+    bar=ttk.Frame(home);bar.pack(fill='x',pady=4 if unified else 8)
     start_button=btn(bar,'啟動翻譯服務',lambda:task('啟動服務',services.start),style='Primary.TButton');start_button.pack(side='left',padx=(0,6))
     stop_button=btn(bar,'停止服務',lambda:task('停止服務',services.stop) if messagebox.askyesno('停止服務','確定停止翻譯服務與本專案的遠端通道？',parent=root) else None);stop_button.pack(side='left',padx=6)
     line(home,'已連結既有背景翻譯服務，關閉 App 不會中斷翻譯。\n可在 PSV 安裝頁匯出安裝檔。' if MANAGED else '第一次：1. API → 2. 連線 → 3. 安裝 PSV。\n之後：按「啟動翻譯服務」，在遊戲內按「譯」。\n電腦保持開機、不休眠。只保留最新截圖。')
-    ttk.Separator(home,orient='horizontal').pack(fill='x',pady=(8,8))
-    ttk.Label(home,text='翻譯語言與字型',style='Sub.TLabel').pack(anchor='w')
+    ttk.Separator(home,orient='horizontal').pack(fill='x',pady=(3,6))
+    home_links=ttk.Frame(home);home_links.pack(fill='x')
+    btn(home_links,'開啟安裝檔資料夾',lambda:open_shortcut(core.DATA/'export')).pack(side='left')
+    btn(home_links,'使用說明',lambda:go(help_tab)).pack(side='left',padx=8)
+    ttk.Label(prompt_tab,text='翻譯語言',style='Sub.TLabel').pack(anchor='w')
     language_var=tk.StringVar(value=core.prompt_store.language(core.PRIVATE))
-    language_row=ttk.Frame(home);language_row.pack(fill='x',pady=(3,0))
+    language_row=ttk.Frame(prompt_tab);language_row.pack(fill='x',pady=(3,0))
     def change_language():
         selected=language_var.get();old=core.prompt_store.language(core.PRIVATE)
         if selected==old:return
@@ -219,21 +260,24 @@ def main():
         sample_box.bind('<<ComboboxSelected>>',load_sample);popup.bind('<Configure>',lambda e:display() if e.widget==popup else None)
         popup.after(100,load_sample)
         return popup
-    font_preview_button=btn(language_row,'預覽字型渲染',preview_font);font_preview_button.pack(side='right')
-    ttk.Label(home,text='切換後使用對應的預設或自訂 Prompt，下一次翻譯生效。',style='Muted.TLabel').pack(anchor='w',pady=(2,0))
+    ttk.Label(prompt_tab,text='切換後使用對應的預設或自訂 Prompt，下一次翻譯生效。',style='Muted.TLabel').pack(anchor='w',pady=(2,0))
+    if unified:line(prompt_tab,'僅適用 AI 即時翻譯；本機翻譯保留翻譯包原有譯文。')
+    ttk.Separator(prompt_tab,orient='horizontal').pack(fill='x',pady=(8,8))
+    ttk.Label(advanced_tab,text='字型',style='Sub.TLabel').pack(anchor='w')
+    font_preview_button=btn(advanced_tab,'預覽字型渲染',preview_font);font_preview_button.pack(anchor='w',pady=6)
     # Runtime data only; development and packaging directories are not needed.
     folders=[('服務資料' if MANAGED else '資料目錄',core.DATA),
              ('設定檔',core.PRIVATE),('遊戲截圖',core.DATA/'captures'),
              ('服務日誌',core.DATA/'logs'),('PSV 安裝檔',core.DATA/'export')]
     def open_shortcut(path):
         if path==core.DATA/'export' and not path.is_dir():
-            navigate(install,'PSV 安裝','匯出專屬安裝檔並啟用遊戲');return
+            go(install);return
         if not path.is_dir():
             messagebox.showinfo('資料夾不存在',str(path),parent=root);return
         open_folder(path)
-    ttk.Separator(home,orient='horizontal').pack(fill='x',pady=(10,8))
-    ttk.Label(home,text='開啟資料夾',style='Sub.TLabel').pack(anchor='w',pady=(0,8))
-    folder_grid=ttk.Frame(home);folder_grid.pack(fill='x')
+    ttk.Separator(advanced_tab,orient='horizontal').pack(fill='x',pady=(10,8))
+    ttk.Label(advanced_tab,text='開啟資料夾',style='Sub.TLabel').pack(anchor='w',pady=(0,8))
+    folder_grid=ttk.Frame(advanced_tab);folder_grid.pack(fill='x')
     folder_buttons=[]
     for col in range(2):folder_grid.columnconfigure(col,weight=1,uniform='folders')
     for i,(label,path) in enumerate(folders):
@@ -243,6 +287,10 @@ def main():
         running=services.running()
         service_label.set(('M4 服務運作中' if MANAGED else '運作中 · '+('遠端通道已啟動' if services.funnel and services.funnel.poll() is None else '等待 PSV')) if running else ('M4 服務目前未回應' if MANAGED else '未啟動'))
         service_badge.configure(bg='#e1f3ea' if running else C['bg'],fg=C['green'] if running else C['muted'])
+        if unified:
+            api_ready=core.api_configured();net_ready=bool(saved_cfg.get('mode'))
+            ai_status.set(('API 已設定' if api_ready else 'API 尚未設定')+'　｜　'+('連線已儲存' if net_ready else '連線尚未設定'))
+            ai_setup_button.configure(text='取得 AI 安裝檔' if api_ready and net_ready else '設定連線' if api_ready else '開始設定 AI 翻譯')
         if not closing:root.after(1500,refresh_service_status)
     # Network: only show the fields and steps relevant to the selected mode.
     cfg=core.read('native-remote.json',{}) or {}
@@ -410,7 +458,7 @@ def main():
     disable_button=step_button(remote_help,'關閉遠端通道',disable_remote);disable_button.pack(side='right')
     result_row=ttk.Frame(net);result_row.pack(fill='x')
     result_label=compact_text(result_row,variable=network_result);result_label.configure(wraplength=400);result_label.pack(side='left',fill='x',expand=True)
-    next_button=step_button(result_row,'前往 PSV 安裝',lambda:navigate(install,'PSV 安裝','匯出專屬安裝檔並啟用遊戲'),True)
+    next_button=step_button(result_row,'前往 PSV 安裝',lambda:go(install),True)
     def update_next(*_):
         if connection_verified.get():next_button.pack(side='right',padx=(6,0))
         else:next_button.pack_forget()
@@ -615,16 +663,79 @@ def main():
     show_provider(core.active_provider() if not MANAGED else 'groq')
     # Installation
     ttk.Label(install,text='3. 安裝到 PS Vita',style='Sub.TLabel').pack(anchor='w')
-    line(install,'需要已破解的 PSV 和 VitaShell。\n先完成 API 與連線設定，再產生專屬 VPK。')
+    line(install,'需要已破解的 PSV 和 VitaShell。' if unified else '需要已破解的 PSV 和 VitaShell。\n先完成 API 與連線設定，再產生專屬 VPK。')
+    if unified:
+        line(install,'依已儲存的連線設定自動選擇安裝版本。未設定連線時取得純離線版；已設定連線時取得完整版（本機離線翻譯＋AI 即時翻譯）。')
+        line(install,'如果要使用 AI 翻譯，請先完善連線設定及 API 設定。')
     def export():
         dest=core.DATA/'export'
-        if dest.exists() and any(dest.iterdir()) and not messagebox.askyesno('覆寫匯出資料','更新專屬 VitaTranslate.vpk？',parent=root):return
+        if unified:
+            # Only persisted settings determine the variant, never unsaved form fields.
+            cfg=saved_cfg.copy()
+            full=core.installer_variant(cfg)=='full'
+            filename='VitaTranslate.vpk' if full else 'VitaTranslate-Offline.vpk'
+            if full:
+                message='即將取得完整版（本機離線翻譯＋AI 即時翻譯）。\n已儲存連線設定，將產生專屬 VPK。'
+                if not core.api_configured():message+='\nAPI 尚未設定，使用 AI 翻譯前請先完成 API 設定。'
+            else:
+                message='即將取得純離線版（僅本機離線翻譯）。\n目前尚未完成連線設定。如果要使用 AI 翻譯，請先完善連線設定，再取得完整版。'
+            message+='\n\n檔名：'+filename
+            if (dest/filename).exists():message+='\n將覆寫同名安裝檔。'
+            if not messagebox.askokcancel('確認安裝版本',message,parent=root):return
+            task('取得完整版安裝檔' if full else '取得純離線安裝檔',lambda:core.export_files(dest,cfg=cfg,existing_only=True,require_api=False) if full else core.export_offline(dest),lambda p:open_folder(p))
+            return
+        if (dest/'VitaTranslate.vpk').is_file() and not messagebox.askyesno('覆寫匯出資料','更新專屬 VitaTranslate.vpk？',parent=root):return
         task('匯出 PSV 安裝檔',lambda:core.export_files(dest,cfg=services.config(),existing_only=True) if MANAGED else core.export_files(dest),lambda p:open_folder(p))
-    export_button=btn(install,'產生 PSV 安裝檔（VPK）',export,style='Primary.TButton');export_button.pack(fill='x',pady=8)
-    line(install,'1. 關閉遊戲，開啟 VitaShell（USB 或 FTP）。\n2. 傳入並安裝 VitaTranslate.vpk。\n3. 開啟管理器，自動部署插件與連線設定。\n4. 啟用遊戲 → 套用設定 → 重開遊戲。')
-    line(install,'更換 IP？重新產生 VPK、安裝並開啟管理器，再重開遊戲。\n專屬 VPK 含私人連線憑證，不要分享。')
+    export_button=btn(install,'取得安裝檔（VPK）' if unified else '產生 PSV 安裝檔（VPK）',export,style='Primary.TButton');export_button.pack(fill='x',pady=4 if unified else 8)
+    line(install,'1. 關閉遊戲，開啟 VitaShell（USB 或 FTP）。\n2. 傳入並安裝上方取得的 VPK。\n3. 開啟管理器，確認部署插件、核心及規則庫。\n4. 首次安裝或更新核心後重新啟動 PSV 一次。\n5. 啟用遊戲 → 套用設定 → 開啟遊戲。' if unified else '1. 關閉遊戲，開啟 VitaShell（USB 或 FTP）。\n2. 傳入並安裝 VitaTranslate.vpk。\n3. 開啟管理器，自動部署插件與連線設定。\n4. 啟用遊戲 → 套用設定 → 重開遊戲。')
+    line(install,'專屬 VPK 含私人連線憑證，不要分享。\n預發佈版不直接覆蓋相異的同版配對資料。' if unified else '更換 IP？重新產生 VPK、安裝並開啟管理器，再重開遊戲。\n專屬 VPK 含私人連線憑證，不要分享。')
     line(install,'Beta：先測一款遊戲。若沒有「譯」，先停用插件；不要修改核心設定。')
     btn(install,'開啟 GitHub 專案',lambda:open_url('https://github.com/losyoply/translate-vita')).pack(anchor='w',pady=8)
+    # Local index export; independent of API, networking and service state.
+    if index_supported:
+        line(index_tab,'在電腦上建立索引，再將索引資料夾傳到 PSV。不需啟動翻譯服務或設定 API，原始翻譯包不會被修改。')
+        ttk.Label(index_tab,text='1. 選擇原始翻譯包',style='Sub.TLabel').pack(anchor='w',pady=(4,4))
+        index_source=tk.StringVar();index_title=tk.StringVar();index_dest=tk.StringVar(value=str(core.DATA/'offline-index'))
+        def choose_index_file():
+            p=filedialog.askopenfilename(parent=root,title='選擇翻譯包',filetypes=[('翻譯包','*.json *.sqlite *.sqlite3 *.db'),('所有檔案','*')])
+            if p:index_source.set(p)
+        source_row=ttk.Frame(index_tab);source_row.pack(fill='x',pady=(0,8))
+        source_field=ttk.Entry(source_row,textvariable=index_source,state='readonly');source_field.pack(side='left',fill='x',expand=True,padx=(0,8))
+        choose_file_button=btn(source_row,'選擇檔案',choose_index_file);choose_file_button.pack(side='right')
+        ttk.Label(index_tab,text='2. 遊戲 Title ID',style='Sub.TLabel').pack(anchor='w',pady=(4,4))
+        title_row=ttk.Frame(index_tab);title_row.pack(fill='x')
+        title_field=ttk.Entry(title_row,textvariable=index_title,width=18);title_field.pack(side='left')
+        ttk.Label(title_row,text='例如 PCSG01157（須與 PSV 遊戲相同）',style='Muted.TLabel').pack(side='left',padx=10)
+        ttk.Label(index_tab,text='3. 選擇輸出資料夾',style='Sub.TLabel').pack(anchor='w',pady=(12,4))
+        dest_row=ttk.Frame(index_tab);dest_row.pack(fill='x',pady=(0,8))
+        ttk.Entry(dest_row,textvariable=index_dest,state='readonly').pack(side='left',fill='x',expand=True,padx=(0,8))
+        def choose_index_dest():
+            p=filedialog.askdirectory(parent=root,title='選擇索引輸出位置')
+            if p:index_dest.set(p)
+        btn(dest_row,'變更位置',choose_index_dest).pack(side='right')
+        index_summary=tk.StringVar(value='尚未建立索引。')
+        index_result=None
+        def index_done(value):
+            nonlocal index_result
+            index_result=value
+            index_summary.set(f'建立完成：{value.rows:,} 筆 · {value.size/1048576:.2f} MiB\n請將 {value.pack.name} 資料夾複製到：\n{value.vita_parent}')
+            status.set('索引建立完成，原始翻譯包保留。')
+        def start_index():
+            if not index_source.get():messagebox.showinfo('選擇翻譯包','請先選擇翻譯包。',parent=root);return
+            source,title,dest=index_source.get(),index_title.get(),index_dest.get()
+            if not title.strip():messagebox.showinfo('遊戲 Title ID','請輸入 PSV 上相同的遊戲 Title ID。',parent=root);return
+            index_summary.set('建立索引作業狀態請見視窗下方。')
+            task('建立本機索引',lambda:offline_index.build_index(source,title,dest,index_helper),index_done)
+        def reveal_index():
+            p=Path(index_dest.get()).expanduser()
+            if not p.is_dir():messagebox.showinfo('索引資料夾','請先建立索引。',parent=root);return
+            open_folder(p)
+        index_buttons=ttk.Frame(index_tab);index_buttons.pack(fill='x',pady=(6,8))
+        index_build_button=btn(index_buttons,'建立索引',start_index,style='Primary.TButton');index_build_button.pack(side='left')
+        index_reveal_button=btn(index_buttons,'開啟索引資料夾',reveal_index);index_reveal_button.pack(side='left',padx=8)
+        ttk.Separator(index_tab,orient='horizontal').pack(fill='x',pady=(3,6))
+        ttk.Label(index_tab,textvariable=index_summary,style='Muted.TLabel',wraplength=620,justify='left').pack(anchor='w',pady=(2,5))
+        line(index_tab,'使用 VitaShell 複製整個 p 開頭的索引資料夾（不要覆蓋其他翻譯包）。在 PSV 管理器選用該包即可，不需重新建立索引。')
     # Prompt preferences: independent of API keys, hot-reloaded on each job.
     ttk.Label(prompt_tab,text='編輯prompt',style='Sub.TLabel').pack(anchor='w')
     line(prompt_tab,'編輯送給 AI 的完整 System Prompt。儲存後下一次翻譯生效，不用重啟服務。建議保留純文字輸出規則及［無文字］標記。')
@@ -667,6 +778,10 @@ def main():
     prompt_text.bind('<KeyRelease>',prompt_dirty)
     # Help
     ttk.Label(help_tab,text='開始使用',style='Sub.TLabel').pack(anchor='w')
+    if unified:
+        ttk.Label(help_tab,text='本機離線翻譯',style='Sub.TLabel').pack(anchor='w',pady=(6,0))
+        line(help_tab,'取得離線安裝檔 → VitaShell 安裝 → 開啟管理器確認部署 → 啟用遊戲並匯入、選用翻譯包。\n本機翻譯需要相容的 Hook 規則，不必設定 API 或開啟電腦服務。\n首次安裝或更新核心後需重新啟動 PSV 一次。')
+        ttk.Label(help_tab,text='AI 即時翻譯',style='Sub.TLabel').pack(anchor='w',pady=(6,0))
     line(help_tab,'已連結現有背景服務；變更連線需確認。\nPSV 安裝：產生一個專屬 VPK 並在 VitaShell 安裝。\n遊戲內：點齒輪框選對話，按「譯」。' if MANAGED else 'API 管理：新增 Groq Key 或設定自訂圖片翻譯 API。\n連線設定：選擇區網或遠端並儲存。\nPSV 安裝：產生一個專屬 VPK 並在 VitaShell 安裝。\n首頁：啟動翻譯服務；遠端模式另啟用 Funnel。\n遊戲內：點齒輪框選對話，按「譯」。')
     line(help_tab,'畫面會傳送到目前選擇的 API 服務。請勿翻譯含私人資料的畫面。\n電腦不能休眠。429＝額度不足，稍後再試。')
     line(help_tab,'桌面版使用 AI 看圖，不必安裝 OCR。\nWindows 若出現方框字，請安裝繁體中文系統字型。')
@@ -689,14 +804,39 @@ def main():
     root.after(100,tick);root.after(100,refresh_service_status)
     if '--ui-smoke-test' in sys.argv:
         def check_prompt_layout():
-            root.deiconify();root.geometry('960x690');navigate(home,'翻譯工作台','管理翻譯服務');root.update_idletasks();root.update()
+            root.deiconify();root.geometry('960x690');go(home);root.update_idletasks();root.update()
+            def visible_inside(w,container):
+                return w.winfo_ismapped() and w.winfo_width()>1 and w.winfo_height()>15 and w.winfo_rooty()+w.winfo_height()<=container.winfo_rooty()+container.winfo_height() and w.winfo_rootx()+w.winfo_width()<=container.winfo_rootx()+container.winfo_width()
+            if unified:
+                assert all(visible_inside(w,home) for w in (offline_button,ai_setup_button,start_button,stop_button,home_links)),[(str(w),w.winfo_rooty()+w.winfo_height(),home.winfo_rooty()+home.winfo_height()) for w in (offline_button,ai_setup_button,start_button,stop_button,home_links)]
+                assert not core.api_configured() and not saved_cfg.get('mode')
+                ai_setup_button.invoke();root.update_idletasks();root.update();assert heading.get()=='API 金鑰'
+                go(install);root.update_idletasks();root.update();assert visible_inside(export_button,install)
+                from unittest.mock import patch
+                with patch.object(messagebox,'askokcancel',return_value=False) as confirmation:
+                    export_button.invoke();assert '純離線版' in confirmation.call_args.args[1] and not busy
+                original_cfg=saved_cfg.copy()
+                try:
+                    saved_cfg.update({'mode':'lan','endpoint':'192.168.1.2','endpoint_port':18767,'token':'a'*64})
+                    with patch.object(messagebox,'askokcancel',return_value=False) as confirmation:
+                        export_button.invoke();assert '完整版' in confirmation.call_args.args[1] and 'API 尚未設定' in confirmation.call_args.args[1] and not busy
+                finally:saved_cfg.clear();saved_cfg.update(original_cfg)
+                print('Single installer button: offline/full confirmation, cancel preserves state, fresh-user AI setup visible',flush=True)
+            go(advanced_tab);root.update_idletasks();root.update()
             assert len(folder_buttons)==5 and all(b.winfo_ismapped() and b.winfo_height()>15 for b in folder_buttons)
-            assert all(b.winfo_rooty()+b.winfo_height()<=home.winfo_rooty()+home.winfo_height() for b in folder_buttons)
-            assert len(nav_buttons)==6
+            assert all(visible_inside(b,advanced_tab) for b in folder_buttons)
+            assert len(nav_buttons)==(8 if index_supported else 7)
             assert font_preview_button.winfo_ismapped()
+            if index_supported:
+                go(home);root.update_idletasks();root.update();assert visible_inside(index_home_button,home)
+                index_home_button.invoke();root.update_idletasks();root.update();assert heading.get()=='離線索引'
+                assert all(visible_inside(w,index_tab) for w in (source_field,choose_file_button,title_field,index_build_button,index_reveal_button))
+                assert not core.api_configured();print('Local index page and dashboard entry visible without API',flush=True)
+                go(advanced_tab);root.update_idletasks();root.update()
+            preview_window=preview_font();root.update_idletasks();root.update();preview_window.destroy()
+            go(prompt_tab);root.update_idletasks();root.update()
             language_var.set('simplified');change_language();assert core.prompt_store.load(core.PRIVATE)==core.prompt_store.DEFAULT_SIMPLIFIED_PROMPT
             language_var.set('traditional');change_language();assert core.prompt_store.load(core.PRIVATE)==core.prompt_store.DEFAULT_PROMPT
-            preview_window=preview_font();root.update_idletasks();root.update();preview_window.destroy()
             navigate(net,'連線設定','選擇區域網路或遠端連線');root.update_idletasks();root.update()
             def inside(w):
                 return w.winfo_ismapped() and w.winfo_rooty()+w.winfo_height()<=net.winfo_rooty()+net.winfo_height() and w.winfo_rootx()+w.winfo_width()<=net.winfo_rootx()+net.winfo_width()
@@ -716,7 +856,7 @@ def main():
             print('LAN and remote steps independently visible at minimum window size',flush=True)
             navigate(install,'PSV 安裝','匯出專屬安裝檔並啟用遊戲');root.update_idletasks();root.update()
             assert export_button.winfo_ismapped() and export_button.winfo_height()>15
-            print('All six pages, installation export and five runtime shortcuts visible',flush=True)
+            print('All navigation pages, installation export and five runtime shortcuts visible',flush=True)
             navigate(prompt_tab,'編輯prompt','自訂傳送給ai的提示詞');root.update_idletasks();root.update()
             assert save_button.winfo_ismapped() and save_button.winfo_height()>15
             assert save_button.winfo_rooty()+save_button.winfo_height()<=root.winfo_rooty()+root.winfo_height()
@@ -763,11 +903,18 @@ def main():
             assert core.active_provider()=='groq' and len(core.key_rows())==1
             print('Provider browsing does not activate Groq; deleting all keys and explicit switching work',flush=True)
             close()
+        failures=[]
+        def smoke_error(exc,value,tb):
+            import traceback
+            traceback.print_exception(exc,value,tb,file=sys.stderr);failures.append(value);root.destroy()
+        root.report_callback_exception=smoke_error
         root.after(250,check_prompt_layout)
     root.mainloop()
+    if '--ui-smoke-test' in sys.argv and failures:raise SystemExit(1)
 
 def self_test():
     import ssl
+    import zipfile
     import requests
     from unittest.mock import patch
     import subprocess
@@ -801,6 +948,22 @@ def self_test():
         process.return_value.terminate.assert_called_once()
         process.return_value.kill.assert_not_called()
     core.initialize()
+    assert core.installer_variant({})=='offline' and core.installer_variant({'mode':'lan'})=='offline'
+    if offline_index.helper_path(core.RESOURCE).is_file():
+        source=core.DATA/'sample.json';source.write_text('{"　ＡＢＣ！ ":"測試"}',encoding='utf-8');original=source.read_bytes()
+        result=offline_index.build_index(source,'PCSG01157',core.DATA/'index-test',offline_index.helper_path(core.RESOURCE))
+        assert source.read_bytes()==original and result.rows==1 and result.size>0 and (result.pack/'index.sqlite').is_file()
+        assert result.vita_parent=='ux0:data/VitaTranslateOffline/index/PCSG01157/' and not list(result.folder.rglob('selection.*'))
+    if (core.RESOURCE/'desktop-assets'/'psv_translate_capture_v11.suprx').is_file():
+        before=sorted(p.name for p in core.PRIVATE.iterdir())
+        assert not core.api_configured() and not core.read('native-remote.json')
+        offline=core.export_offline(core.DATA/'offline-test')/'VitaTranslate-Offline.vpk'
+        assert offline.read_bytes()==(core.RESOURCE/'desktop-assets'/'VitaTranslate.vpk').read_bytes()
+        assert sorted(p.name for p in core.PRIVATE.iterdir())==before
+        network_only=core.configure('remote','vita-test.example.ts.net',port=10000)
+        assert core.installer_variant(network_only)=='full' and not core.api_configured()
+        with zipfile.ZipFile(core.export_files(core.DATA/'network-only-test',cfg=network_only,existing_only=True,require_api=False)/'VitaTranslate.vpk') as z:
+            assert z.testzip() is None and 'payload/vitatranslate-network.bin' in z.namelist()
     core.add_key('gsk_'+'x'*40)
     assert core.key_rows()[0][1]=='xxxx'
     assert core.key_rows(reveal=True)[0][1]=='gsk_'+'x'*40
@@ -815,9 +978,11 @@ def self_test():
         assert vpk.testzip() is None
         assert len(vpk.read('payload/vitatranslate-network.bin'))==391
         assert len(vpk.read('payload/vitatranslate-admin.bin'))==391
-        assert vpk.read('payload/psv_translate_capture_v08.suprx').count(vpk.read('payload/vitatranslate-network.bin'))==1
-        assert b'VITATRANSLATE_PAIRING_SLOT_2026_V1' not in vpk.read('payload/psv_translate_capture_v08.suprx')
-        assert vpk.read('payload/vitatranslate-admin.bin') not in vpk.read('payload/psv_translate_capture_v08.suprx')
+        member='rc/plugin.suprx' if 'rc/plugin.suprx' in vpk.namelist() else 'payload/psv_translate_capture_v08.suprx'
+        assert vpk.read(member).count(vpk.read('payload/vitatranslate-network.bin'))==1
+        assert b'VITATRANSLATE_PAIRING_SLOT_2026_V1' not in vpk.read(member)
+        assert vpk.read('payload/vitatranslate-admin.bin') not in vpk.read(member)
+        if member=='rc/plugin.suprx':assert {'rc/broker.skprx','hooks/profiles.vjhp'}<=set(vpk.namelist())
         assert 'eboot.bin' in vpk.namelist()
     svc=core.Services()
     try:

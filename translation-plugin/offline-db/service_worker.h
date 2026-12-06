@@ -5,7 +5,7 @@
 #define VTO_SERVICE_WORKER_H
 #include "service.h"
 #include "index.h"
-typedef struct { VtoIndex db;uint32_t epoch;unsigned ready;char out[VTO_TEXT_MAX+1]; } VtoWorker;
+typedef struct { VtoIndex db;uint32_t epoch;unsigned ready,fuzzy;char out[VTO_TEXT_MAX+1]; } VtoWorker;
 int vto_worker_bind(VtoWorker *,const char *path,const char *title,uint32_t epoch);
 void vto_worker_close(VtoWorker *);
 int vto_worker_query(VtoWorker *,const VtoRequest *,VtoReply *);

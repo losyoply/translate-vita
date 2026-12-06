@@ -12,7 +12,10 @@
 #include <stdio.h>
 #include <string.h>
 #include "manager_labels.h"
-#define PATH "ux0:data/vitatranslate_offline_broker.v6a.skprx"
+#ifndef VTB_LOADER_PATH
+#define VTB_LOADER_PATH "ux0:data/vitatranslate_offline_broker.v6a.skprx"
+#endif
+#define PATH VTB_LOADER_PATH
 #define PAYLOAD "app0:broker.skprx"
 static uint32_t *fb;
 static SceUID loaded=-1;

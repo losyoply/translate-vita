@@ -10,4 +10,6 @@ typedef struct {VouPack packs[VOU_PACK_MAX];unsigned count,invalid,truncated,sel
 int vou_pack_id(const char *id);
 int vou_catalog_scan(VouCatalog *,const char *root,const char *title);
 int vou_catalog_select(VouCatalog *,const char *root,const char *title,unsigned index);
+int vou_policy_get(const char *root,const char *title,unsigned *mode,unsigned *fuzzy);
+int vou_policy_set(const char *root,const char *title,unsigned mode,unsigned fuzzy);
 #endif

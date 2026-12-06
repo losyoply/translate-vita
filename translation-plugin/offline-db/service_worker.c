@@ -15,7 +15,7 @@ int vto_worker_query(VtoWorker *w,const VtoRequest *q,VtoReply *r){
     if(!w||!vto_request_valid(q)||q->epoch!=w->epoch)return 0;
     r->abi=VTO_SERVICE_ABI;r->epoch=q->epoch;r->sequence=q->sequence;r->status=VTO_REPLY_UNAVAILABLE;
     if(!w->ready)return 1;
-    size_t n=0;int rc=vto_lookup(&w->db,q->key,q->length,w->out,sizeof(w->out),&n);
+    size_t n=0;int rc=vto_lookup_match(&w->db,q->key,q->length,w->out,sizeof(w->out),&n,w->fuzzy!=0);
     switch(rc){
     case VTO_EXACT:r->status=VTO_REPLY_EXACT;r->length=(uint32_t)n;memcpy(r->text,w->out,n);break;
     case VTO_MISS:r->status=VTO_REPLY_MISSING;break;

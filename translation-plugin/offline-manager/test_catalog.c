@@ -25,9 +25,14 @@ int main(void){
     assert(vou_catalog_scan(&c,root,"PCSG00001")&&c.count==1&&c.selected==VOU_NONE);assert(!vou_catalog_select(&c,root,"PCSG01157",0));
     assert(vou_catalog_scan(&c,root,"PCSG99999")&&c.count==0);assert(!vou_catalog_select(&c,root,"PCSG99999",0));
     assert(!vou_pack_id("../evil")&&!vou_pack_id(".pending-0000000000000004"));
-    const char *files[]={"import/a.json","import/b.json","index/PCSG01157/selection.a","index/PCSG01157/selection.b","index/PCSG01157/p0000000000000001/index.sqlite","index/PCSG01157/p0000000000000002/index.sqlite","index/PCSG00001/p0000000000000003/index.sqlite"};
+    unsigned mode=9,fuzzy=9;assert(vou_policy_get(root,"PCSG01157",&mode,&fuzzy)&&mode==1&&!fuzzy);
+    assert(vou_policy_set(root,"PCSG01157",0,0));assert(vou_policy_set(root,"PCSG01157",2,1));assert(vou_policy_get(root,"PCSG01157",&mode,&fuzzy)&&mode==2&&fuzzy);
+    assert(vou_policy_get(root,"PCSG00001",&mode,&fuzzy)&&mode==1&&!fuzzy);
+    snprintf(p,sizeof(p),"%s/index/PCSG01157/policy.b",root);put(p,"torn");assert(vou_policy_get(root,"PCSG01157",&mode,&fuzzy)&&mode==0&&!fuzzy);
+    assert(!vou_policy_set(root,"../evil!!",1,0)&&!vou_policy_set(root,"PCSG01157",9,0));
+    const char *files[]={"import/a.json","import/b.json","index/PCSG01157/selection.a","index/PCSG01157/selection.b","index/PCSG01157/policy.a","index/PCSG01157/policy.b","index/PCSG01157/p0000000000000001/index.sqlite","index/PCSG01157/p0000000000000002/index.sqlite","index/PCSG00001/p0000000000000003/index.sqlite"};
     for(unsigned i=0;i<sizeof(files)/sizeof(files[0]);i++){snprintf(p,sizeof(p),"%s/%s",root,files[i]);assert(!unlink(p));}
     const char *dirs[]={"index/PCSG01157/p0000000000000001","index/PCSG01157/p0000000000000002","index/PCSG01157/.pending-0000000000000004","index/PCSG01157/p0000000000000005","index/PCSG00001/p0000000000000003","index/PCSG01157","index/PCSG00001","index","import"};
     for(unsigned i=0;i<sizeof(dirs)/sizeof(dirs[0]);i++){snprintf(p,sizeof(p),"%s/%s",root,dirs[i]);assert(!rmdir(p));}assert(!rmdir(root));
-    puts("catalog: existing packs, per-title binding, two-slot persistence, torn-write recovery, pending/corrupt filtering PASS");return 0;
+    puts("catalog: existing packs, per-title binding, two-slot selection/policy persistence, torn-write recovery, pending/corrupt filtering PASS");return 0;
 }

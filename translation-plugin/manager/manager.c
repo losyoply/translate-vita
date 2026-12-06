@@ -20,6 +20,16 @@
 #include "config_edit.h"
 #include "manager_labels.h"
 #include "admin_client.h"
+#ifdef VTC_RELEASE_RC
+#include "rc_config.h"
+#include "../offline-manager/rule_store.h"
+#include "../offline-manager/offline_ui.h"
+#include <bearssl.h>
+#endif
+#ifdef VOU_INTEGRATED
+#include "../offline-manager/integrated_view.h"
+#include "integrated_nav.h"
+#endif
 #ifdef PSV_DESKTOP
 #include "../native-capture/network_config.h"
 #endif
@@ -36,11 +46,18 @@ static uint32_t *fb;
 static SceFontLibHandle fontlib;
 static SceFontHandle font;
 static VtcGame games[VTC_TITLE_MAX];
+#ifdef VTC_TRIAL_CONFIG_EDIT
+static unsigned char baseline_enabled[VTC_TITLE_MAX];
+#endif
 static char names[VTC_TITLE_MAX][128];
 static char original[VTC_CONFIG_MAX],output[VTC_CONFIG_MAX],verify[VTC_CONFIG_MAX];
 static unsigned count,selected,first;
 static size_t original_len;
 static int dirty,confirm,can_write,truncated;
+#ifdef VTC_RELEASE_RC
+static int setup_pending,reboot_needed;
+static char rc_plan[VTC_CONFIG_MAX];
+#endif
 static const char *config;
 static const Label *status=&ml_st_ready;
 static char io_detail[96];
@@ -229,7 +246,123 @@ static int leftover(const char *p){
     char tmp[128];snprintf(tmp,sizeof(tmp),"%s.vt-new",p);if(stat_path(tmp)!=ENOENT_VITA)return 1;
     snprintf(tmp,sizeof(tmp),"%s.vt-old",p);return stat_path(tmp)!=ENOENT_VITA;
 }
-#ifdef PSV_DESKTOP
+#ifdef VTC_RELEASE_RC
+/* Versioned destinations are immutable during this RC. Stream-copy only
+ * absent files, sync and verify before making the new path visible. An
+ * interrupted stage or a conflicting existing file is never overwritten. */
+static const char *const rc_src[]={"app0:rc/plugin.suprx","app0:rc/broker.skprx"};
+static const char *rc_dst[]={VTC_PLUGIN,VT_RC_CORE};
+#ifdef VTC_RELEASE_PRE2
+#include "install_variant.h"
+static int rc_variant;
+#endif
+static unsigned char rc_chunk[8192],rc_check[8192];
+#ifdef VT_RC_EXISTING_I4_SHA256
+/* Local migration build only: reuse an already validated, installed I4
+ * binary verbatim. No access to or export of individual pairing records.
+ * The optional digest is passed by the private build, not stored in source. */
+static int rc_known_i4(const char *path){
+    static const char expected[]=VT_RC_EXISTING_I4_SHA256;
+    SceIoStat st;if(sizeof(expected)!=65||sceIoGetstat(path,&st)<0||!SCE_S_ISREG(st.st_mode)||st.st_size<64||st.st_size>4*1024*1024)return 0;
+    int fd=sceIoOpen(path,SCE_O_RDONLY,0);if(fd<0)return 0;
+    br_sha256_context ctx;unsigned char digest[32];char hex[65];br_sha256_init(&ctx);unsigned total=0;int ok=1;
+    for(;;){int n=sceIoRead(fd,rc_chunk,sizeof(rc_chunk));if(n<0){ok=0;break;}if(!n)break;total+=(unsigned)n;if(total>(unsigned)st.st_size){ok=0;break;}br_sha256_update(&ctx,rc_chunk,(unsigned)n);}
+    if(sceIoClose(fd)<0||total!=(unsigned)st.st_size||!ok)return 0;
+    br_sha256_out(&ctx,digest);for(unsigned i=0;i<32;i++){static const char digits[]="0123456789abcdef";hex[2*i]=digits[digest[i]>>4];hex[2*i+1]=digits[digest[i]&15];}hex[64]=0;
+    return !strcmp(hex,expected);
+}
+#endif
+static const char *rc_source(unsigned i){
+#ifdef VTC_RELEASE_PRE2
+    if(i==0&&rc_variant==VT_INSTALL_KEEP_AI)return VTC_PLUGIN;
+#endif
+#ifdef VT_RC_EXISTING_I4_SHA256
+    if(i==0){
+        if(rc_known_i4(rc_dst[0]))return rc_dst[0];
+        const char *old="ux0:data/vitatranslate_offline_trial.suprx";
+        if(rc_known_i4(old))return old;
+    }
+#endif
+    return rc_src[i];
+}
+static int rc_equal(const char *a,const char *b){
+    SceIoStat x,y;if(sceIoGetstat(a,&x)<0||sceIoGetstat(b,&y)<0||!SCE_S_ISREG(x.st_mode)||!SCE_S_ISREG(y.st_mode)||x.st_size!=y.st_size||x.st_size<64||x.st_size>4*1024*1024)return 0;
+    int f=sceIoOpen(a,SCE_O_RDONLY,0),g=sceIoOpen(b,SCE_O_RDONLY,0),ok=f>=0&&g>=0;unsigned left=(unsigned)x.st_size;
+    while(ok&&left){unsigned n=left>sizeof(rc_chunk)?sizeof(rc_chunk):left;int m=sceIoRead(f,rc_chunk,n),k=sceIoRead(g,rc_check,n);if(m!=(int)n||k!=(int)n||memcmp(rc_chunk,rc_check,n))ok=0;else left-=n;}
+    if(f>=0&&sceIoClose(f)<0)ok=0;
+    if(g>=0&&sceIoClose(g)<0)ok=0;
+    return ok;
+}
+#ifdef VTC_RELEASE_PRE1
+/* Existing pairing is never exported or replaced by an offline-only VPK.
+ * The desktop's normal export path supplies both records and a personalized
+ * plugin. First install may create the records; conflicts fail closed. */
+static const char *const pair_src[]={"app0:payload/vitatranslate-network.bin","app0:payload/vitatranslate-admin.bin"};
+#ifdef VTC_RELEASE_PRE2
+static const char *const pair_dst[]={"ux0:data/vitatranslate-network.v11.bin","ux0:data/vitatranslate-admin.v11.bin"};
+#else
+static const char *const pair_dst[]={"ux0:data/vitatranslate-network.bin","ux0:data/vitatranslate-admin.bin"};
+#endif
+static int rc_pair_state(void){
+    int a=stat_path(pair_src[0]),b=stat_path(pair_src[1]);
+#ifdef VTC_RELEASE_PRE2
+    if(a==ENOENT_VITA&&b==ENOENT_VITA){
+        int da=stat_path(pair_dst[0]),db=stat_path(pair_dst[1]);
+        int installed=0;
+        if(da>=0&&db>=0){VtcNetworkConfig net,adm;if(vtc_network_load(pair_dst[0],&net)<0||vtc_network_load(pair_dst[1],&adm)<0||strcmp(net.host,adm.host)||memcmp(net.port,adm.port,2)||memcmp(net.point,adm.point,65))return -2;installed=2;}
+        else if(da!=ENOENT_VITA||db!=ENOENT_VITA)installed=1;
+        rc_variant=vt_install_variant(0,installed,stat_path(VTC_PLUGIN)>=0);
+        if(rc_variant==VT_INSTALL_BLOCK)return -2;
+        rc_dst[0]=rc_variant==VT_INSTALL_OFFLINE?VTC_PLUGIN_OFFLINE:VTC_PLUGIN;
+        return 1;
+    }
+    rc_variant=VT_INSTALL_PAIRED;rc_dst[0]=VTC_PLUGIN;
+#else
+    if(a==ENOENT_VITA&&b==ENOENT_VITA)return stat_path(pair_dst[0])==ENOENT_VITA&&stat_path(pair_dst[1])==ENOENT_VITA?1:-2;
+#endif
+    if(a<0||b<0)return -1;
+    VtcNetworkConfig net,adm;if(vtc_network_load(pair_src[0],&net)<0||vtc_network_load(pair_src[1],&adm)<0||strcmp(net.host,adm.host)||memcmp(net.port,adm.port,2)||memcmp(net.point,adm.point,65))return -1;
+    int missing=0;for(unsigned i=0;i<2;i++){int k=stat_path(pair_dst[i]);if(k==ENOENT_VITA)missing=1;else if(k<0||!rc_equal(pair_src[i],pair_dst[i]))return -2;}
+    return missing?0:1;
+}
+static int rc_deploy_pair(void){int state=rc_pair_state();if(state<0)return 0;if(state==1)return 1;for(unsigned i=0;i<2;i++){if(rc_equal(pair_src[i],pair_dst[i]))continue;VtcNetworkConfig p;if(stat_path(pair_dst[i])!=ENOENT_VITA||vtc_network_load(pair_src[i],&p)<0||write_file(pair_dst[i],&p,sizeof(p))<0||!rc_equal(pair_src[i],pair_dst[i]))return 0;}return rc_pair_state()==1;}
+#endif
+static int rc_payload_state(void){
+    int missing=0;
+#ifdef VTC_RELEASE_PRE1
+    int pair=rc_pair_state();if(pair<0)return pair;if(!pair)missing=1;
+#endif
+    for(unsigned i=0;i<2;i++){
+        const char *src=rc_source(i);
+        SceIoStat s;if(sceIoGetstat(src,&s)<0||!SCE_S_ISREG(s.st_mode)||s.st_size<64||s.st_size>4*1024*1024)return -1;
+        char tmp[128];snprintf(tmp,sizeof(tmp),"%s.vt-install-new",rc_dst[i]);if(stat_path(tmp)!=ENOENT_VITA)return -1;
+        int k=stat_path(rc_dst[i]);if(k==ENOENT_VITA)missing=1;else if(k<0||!rc_equal(src,rc_dst[i]))return -1;
+    }
+    int r=vou_rule_builtin_status(VOU_ROOT);if(r<0)return -1;if(!r)missing=1;
+    return missing?0:1;
+}
+static int rc_deploy(void){
+    if(rc_payload_state()<0)return 0;
+#ifdef VTC_RELEASE_PRE1
+    if(!rc_deploy_pair())return 0;
+#endif
+    for(unsigned i=0;i<2;i++){
+        const char *src=rc_source(i);
+        if(rc_equal(src,rc_dst[i]))continue;
+        char tmp[128];snprintf(tmp,sizeof(tmp),"%s.vt-install-new",rc_dst[i]);if(stat_path(tmp)!=ENOENT_VITA||stat_path(rc_dst[i])!=ENOENT_VITA)return 0;
+        int f=sceIoOpen(src,SCE_O_RDONLY,0);if(f<0)return 0;
+        int g=sceIoOpen(tmp,SCE_O_WRONLY|SCE_O_CREAT,0666);if(g<0){sceIoClose(f);return 0;}
+        int ok=1;unsigned total=0;for(;;){int n=sceIoRead(f,rc_chunk,sizeof(rc_chunk));if(n<0){ok=0;break;}if(!n)break;if(!total&&(n<4||memcmp(rc_chunk,"SCE\0",4))){ok=0;break;}total+=(unsigned)n;if(total>4*1024*1024){ok=0;break;}unsigned off=0;while(off<(unsigned)n){int k=sceIoWrite(g,rc_chunk+off,(unsigned)n-off);if(k<=0){ok=0;break;}off+=(unsigned)k;}if(!ok)break;}
+        if(sceIoSyncByFd(g,0)<0)ok=0;
+        if(sceIoClose(g)<0)ok=0;
+        if(sceIoClose(f)<0)ok=0;
+        if(!ok||!rc_equal(src,tmp)||stat_path(rc_dst[i])!=ENOENT_VITA||sceIoRename(tmp,rc_dst[i])<0||!rc_equal(src,rc_dst[i]))return 0;
+    }
+    return vou_rule_install_builtin(VOU_ROOT,"app0:hooks/profiles.vjhp")&&rc_payload_state()==1;
+}
+static int rc_render(size_t *n,int *boot){size_t m=0;if(config_render_for(original,original_len,games,count,rc_plan,sizeof(rc_plan),&m,rc_dst[0])<0)return -1;return rc_kernel_render(rc_plan,m,output,sizeof(output),n,boot);}
+#endif
+#if defined(PSV_DESKTOP) && !defined(VTC_INTEGRATED_PREVIEW)
 /* Personalized VPK payload. Stage and verify every changed file before replacing
  * any destination. Keep old files as timestamped backups; never edit taiHEN here. */
 static int deploy_payload(void){
@@ -283,7 +416,7 @@ done:
 #endif
 static void refresh(void){
     can_write=dirty=confirm=0;config=0;io_detail[0]=0;scan();
-#ifdef PSV_DESKTOP
+#if defined(PSV_DESKTOP) && !defined(VTC_INTEGRATED_PREVIEW)
     if(deploy_payload()<0){status=&ml_st_payload;return;}
 #endif
     if(leftover("ux0:tai/config.txt")||leftover("ur0:tai/config.txt")){
@@ -294,7 +427,30 @@ static void refresh(void){
     else if(kind==0&&config_kind("ur0:tai/config.txt")==1)config="ur0:tai/config.txt";
     if(!config||read_file(config,original,sizeof(original),&original_len)<0){status=&ml_st_unavailable;return;}
     if(config_scan(original,original_len,games,count)<0){status=&ml_st_unsupported;return;}
+#ifdef VTC_RELEASE_RC
+    /* First launch offers one explicit setup confirmation. No live module
+     * loading; core is installed under ur0 so it is available at boot. */
+    size_t n=0;int boot=0,p=rc_payload_state();
+    if(p<0){
+#ifdef VTC_RELEASE_PRE1
+        status=p==-2?&ml_rc_pair_required:&ml_st_payload;
+#else
+        status=&ml_st_payload;
+#endif
+        return;}
+    if(rc_render(&n,&boot)<0){status=&ml_st_unsupported;return;}
+    setup_pending=!p||n!=original_len||memcmp(output,original,n);can_write=1;dirty=setup_pending;
+    status=reboot_needed?&ml_rc_restart:setup_pending?&ml_rc_setup:&ml_st_ready;
+    if(setup_pending&&!reboot_needed)confirm=1;
+    return;
+#endif
+#if defined(VTC_INTEGRATED_PREVIEW) && !defined(VTC_TRIAL_CONFIG_EDIT)
+    status=&ml_st_preview;return;
+#endif
     if(config_kind(VTC_PLUGIN)!=1){status=&ml_st_missing;return;}
+#ifdef VTC_TRIAL_CONFIG_EDIT
+    for(unsigned i=0;i<count;i++)baseline_enabled[i]=(unsigned char)!!games[i].enabled;
+#endif
     can_write=1;status=&ml_st_ready;
 }
 static int match_file(const char *p,const void *expected,size_t n){
@@ -307,8 +463,23 @@ static void apply(void){
         can_write=0;status=&ml_st_changed;return;
     }
     size_t n=0;
+#ifdef VTC_RELEASE_RC
+    int boot=0;if(rc_payload_state()<0||rc_render(&n,&boot)<0){status=&ml_st_render;return;}
+    int first_setup=setup_pending;
+    if(!rc_deploy()){can_write=0;status=&ml_st_payload;return;}
+    if(!match_file(config,original,original_len)){can_write=0;status=&ml_st_changed;return;}
+#elif defined(VTC_TRIAL_CONFIG_EDIT)
+    if(config_render_changed(original,original_len,games,baseline_enabled,count,output,sizeof(output),&n)<0){status=&ml_st_render;return;}
+#else
     if(config_render(original,original_len,games,count,output,sizeof(output),&n)<0){status=&ml_st_render;return;}
-    if(n==original_len&&!memcmp(output,original,n)){dirty=0;status=&ml_st_same;return;}
+#endif
+    if(n==original_len&&!memcmp(output,original,n)){dirty=0;
+#ifdef VTC_RELEASE_RC
+        setup_pending=0;if(first_setup)reboot_needed=1;status=reboot_needed?&ml_rc_restart:&ml_st_same;
+#else
+        status=&ml_st_same;
+#endif
+        return;}
     char tmp[128],old[128],bak[128];snprintf(tmp,sizeof(tmp),"%s.vt-new",config);snprintf(old,sizeof(old),"%s.vt-old",config);
     snprintf(bak,sizeof(bak),"%s.vt-%016llx.bak",config,(unsigned long long)sceKernelGetSystemTimeWide());
     int rc=stat_path(bak);
@@ -328,6 +499,13 @@ static void apply(void){
     }
     rc=sceIoRename(old,bak);if(rc<0){io_error("rename backup",rc);can_write=0;status=&ml_st_recovery;return;}
     memcpy(original,output,n);original_len=n;dirty=0;
+#ifdef VTC_RELEASE_RC
+    setup_pending=0;if(boot||first_setup)reboot_needed=1;
+    if(reboot_needed){status=&ml_rc_restart;return;}
+#endif
+#ifdef VTC_TRIAL_CONFIG_EDIT
+    for(unsigned i=0;i<count;i++)baseline_enabled[i]=(unsigned char)!!games[i].enabled;
+#endif
     rc=taiReloadConfig();
     if(rc<0){io_error("taiHEN reload",rc);status=&ml_st_reload_failed;return;}
     status=&ml_st_saved;
@@ -415,6 +593,9 @@ static void api_pad(unsigned press){
     }
 }
 static void draw(void){
+#ifdef VOU_INTEGRATED
+    if(vou_view_active()){vou_view_draw(fb);return;}
+#endif
     if(api_page){draw_api();return;}
     box(0,0,W,H,0xff201710);box(0,0,W,86,0xff37291b);
     bitmap(30,10,ml_heading,0xfff7f7f7);
@@ -432,6 +613,9 @@ static void draw(void){
         txt(42,y+30,650,games[i].id,0xffb4aa98);
         box(822,y+10,90,36,can_write?(games[i].enabled?0xff467d29:0xff5c4d40):0xff51483e);
         if(can_write)center(822,y+10,90,36,games[i].enabled?ml_on:ml_off,0xffffffff);
+#ifdef VTC_INTEGRATED_PREVIEW
+        else if(status==&ml_st_preview)center(822,y+10,90,36,games[i].enabled?ml_on:ml_off,0xffffffff);
+#endif
         else txt(852,y+18,50,"--",0xffffffff);
     }
     box(24,436,210,52,0xff554235);center(24,436,210,52,ml_rescan,0xffffffff);
@@ -443,17 +627,33 @@ static void draw(void){
     if(io_detail[0])txt(550,504,390,io_detail,0xffe4d6be);
     if(confirm){
         box(128,134,704,270,0xff30231c);
+#ifdef VTC_RELEASE_RC
+        bitmap(160,152,setup_pending?ml_rc_ask:ml_ask,0xffffffff);
+        bitmap(160,208,setup_pending?ml_rc_explain:ml_explain,0xffe4d6be);
+        bitmap(160,246,setup_pending?ml_rc_backup:ml_backup,0xffe4d6be);
+#else
         bitmap(160,152,ml_ask,0xffffffff);
         bitmap(160,208,ml_explain,0xffe4d6be);
         bitmap(160,246,ml_backup,0xffe4d6be);
+#endif
         box(160,324,260,54,0xff66574a);center(160,324,260,54,ml_cancel,0xffffffff);
         box(540,324,260,54,0xff946b2d);center(540,324,260,54,ml_confirm,0xffffffff);
     }
 }
 static void tap(int x,int y){
+#ifdef VOU_INTEGRATED
+    if(vou_view_active()){vou_view_tap(x,y);return;}
+#endif
     if(api_page){api_tap(x,y);return;}
     if(confirm){if(y>=324&&y<378){if(x>=540&&x<800)apply();else if(x>=160&&x<420)confirm=0;}return;}
-    if(y>=128&&y<428){unsigned i=first+(unsigned)(y-128)/60;if(i<count){select_row((int)i);choose(i);}return;}
+    if(y>=128&&y<428){unsigned i=first+(unsigned)(y-128)/60;if(i<count){
+#ifdef VOU_INTEGRATED
+        unsigned action=vt_nav_row(x,y);if(action==VT_NAV_NONE)return;select_row((int)i);
+        if(action==VT_NAV_GAME)vou_view_open(games[i].id,names[i],font,confirm_button,back_button);else choose(i);
+#else
+        select_row((int)i);choose(i);
+#endif
+    }return;}
     if(y>=436&&y<488){
         if(x>=24&&x<234){if(dirty&&can_write)status=&ml_st_pending;else refresh();}
         else if(x>=252&&x<462)select_row((int)selected+(x<357?-ROWS:ROWS));
@@ -470,6 +670,10 @@ int main(void){
     uint32_t *buffers=fb;unsigned frame=0;
     while(!done){
         SceCtrlData pad={0};sceCtrlPeekBufferPositive(0,&pad,1);unsigned press=pad.buttons&~old;old=pad.buttons;
+#ifdef VOU_INTEGRATED
+        if(vou_view_active())vou_view_pad(press);
+        else
+#endif
         if(api_page)api_pad(press);
         else if(confirm){if(press&back_button)confirm=0;else if(press&confirm_button)apply();}
         else{
@@ -477,7 +681,12 @@ int main(void){
             if(press&SCE_CTRL_DOWN)select_row((int)selected+1);
             if(press&SCE_CTRL_L1)select_row((int)selected-ROWS);
             if(press&SCE_CTRL_R1)select_row((int)selected+ROWS);
+#ifdef VOU_INTEGRATED
+            if((press&confirm_button)&&!(press&back_button)&&selected<count)vou_view_open(games[selected].id,names[selected],font,confirm_button,back_button);
+            if(press&SCE_CTRL_SQUARE)choose(selected);
+#else
             if((press&confirm_button)&&!(press&back_button))choose(selected);
+#endif
             if(press&SCE_CTRL_TRIANGLE)enter_api();
             if(press&SCE_CTRL_START&&dirty&&can_write)confirm=1;
             if(press&back_button)done=1;
@@ -487,6 +696,9 @@ int main(void){
         if(was_touch&&!touch){tap(tx,ty);redraw=1;}
         was_touch=touch;
         if(press)redraw=1;
+#ifdef VOU_INTEGRATED
+        if(vou_view_active()&&vou_view_tick())redraw=1;
+#endif
         if(redraw){
             fb=buffers+frame*W*H;draw();SceDisplayFrameBuf f={sizeof(f),fb,PITCH,0,W,H};
             if(sceDisplaySetFrameBuf(&f,SCE_DISPLAY_SETBUF_NEXTFRAME)<0)break;

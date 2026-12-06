@@ -4,6 +4,8 @@
 #include "../offline-db/index.h"
 #include "../offline-db/scoped_vfs.h"
 #include "../offline-db/selection_record.h"
+#include "../offline-db/policy_record.h"
+#include "import_job.h"
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -59,3 +61,27 @@ int vou_catalog_scan(VouCatalog *c,const char *root,const char *title){char dir[
 #endif
     qsort(c->packs,c->count,sizeof(c->packs[0]),cmp);if(!slots(dir,a,b,&x,&y))return 0;Selection s=vto_selection_latest(x,y);if(s.valid)for(unsigned i=0;i<c->count;i++)if(!strcmp(c->packs[i].id,s.id))c->selected=i;return 1;}
 int vou_catalog_select(VouCatalog *c,const char *root,const char *title,unsigned i){char dir[CAP],a[CAP],b[CAP];Selection x,y;VouPack check={0};if(!c||i>=c->count||!parent(dir,root,title)||!vto_vfs_readonly(root)||!load_pack(&check,dir,title,c->packs[i].id)||!slots(dir,a,b,&x,&y))return 0;uint32_t n=x.valid?x.gen:0;if(y.valid&&y.gen>n)n=y.gen;if(n==UINT32_MAX)return 0;const char *target=!x.valid||(y.valid&&x.gen<=y.gen)?a:b;if(!write_slot(target,n+1,check.id))return 0;c->selected=i;return 1;}
+static VtoPolicy policy_read(const char *path,int *absent){VtoPolicy p={0};unsigned char b[17];*absent=0;
+#ifdef VTO_VITA
+    int f=sceIoOpen(path,SCE_O_RDONLY,0);if(f<0){*absent=f==(int)0x80010002;return p;}int n=sceIoRead(f,b,sizeof(b));if(sceIoClose(f)<0||n<0)return p;
+#else
+    int f=open(path,O_RDONLY|O_NOFOLLOW);if(f<0){*absent=errno==ENOENT;return p;}ssize_t n=read(f,b,sizeof(b));if(close(f)||n<0)return p;
+#endif
+    return vto_policy_parse(b,(size_t)n);
+}
+static int policy_slots(const char *root,const char *title,char *dir,char *a,char *b,VtoPolicy *x,VtoPolicy *y){if(!parent(dir,root,title)||!join(a,dir,"policy.a")||!join(b,dir,"policy.b"))return 0;int m,n;*x=policy_read(a,&m);*y=policy_read(b,&n);return x->valid||y->valid||(m&&n);}
+int vou_policy_get(const char *root,const char *title,unsigned *mode,unsigned *fuzzy){char dir[CAP],a[CAP],b[CAP];VtoPolicy x,y;if(!mode||!fuzzy||!policy_slots(root,title,dir,a,b,&x,&y))return 0;VtoPolicy p=vto_policy_latest(x,y);*mode=p.valid?p.mode:1;*fuzzy=p.valid?p.fuzzy:0;return 1;}
+int vou_policy_set(const char *root,const char *title,unsigned mode,unsigned fuzzy){char dir[CAP],a[CAP],b[CAP];VtoPolicy x,y;if(mode>3||fuzzy>1||!vou_make_dirs(root)||!policy_slots(root,title,dir,a,b,&x,&y))return 0;VtoPolicy p=vto_policy_latest(x,y);if(p.gen==UINT32_MAX)return 0;
+#ifdef VTO_VITA
+    SceIoStat st;int rc=sceIoGetstat(dir,&st);if(rc==(int)0x80010002){if(sceIoMkdir(dir,0777)<0)return 0;}else if(rc<0||!SCE_S_ISDIR(st.st_mode))return 0;
+#else
+    struct stat st;if(lstat(dir,&st)){if(errno!=ENOENT||mkdir(dir,0700))return 0;}else if(!S_ISDIR(st.st_mode))return 0;
+#endif
+    const char *target=!x.valid||(y.valid&&x.gen<=y.gen)?a:b;unsigned char data[16];if(!vto_policy_encode(data,p.gen+1,mode,fuzzy))return 0;
+#ifdef VTO_VITA
+    int fd=sceIoOpen(target,SCE_O_WRONLY|SCE_O_CREAT|SCE_O_TRUNC,0666);if(fd<0)return 0;int ok=sceIoWrite(fd,data,sizeof(data))==(int)sizeof(data)&&sceIoSyncByFd(fd,0)>=0;if(sceIoClose(fd)<0)ok=0;
+#else
+    int fd=open(target,O_WRONLY|O_CREAT|O_TRUNC|O_NOFOLLOW,0600);if(fd<0)return 0;int ok=write(fd,data,sizeof(data))==(ssize_t)sizeof(data)&&fsync(fd)==0;if(close(fd))ok=0;
+#endif
+    int absent;VtoPolicy check=policy_read(target,&absent);return ok&&check.valid&&check.gen==p.gen+1&&check.mode==mode&&check.fuzzy==fuzzy;
+}

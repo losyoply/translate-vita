@@ -55,8 +55,12 @@ int vto_game_open(VtoGameLookup *g,const char *root,const char *title,uint32_t e
     char parent[PATH_CAP],dir[PATH_CAP],pack[PATH_CAP],db[PATH_CAP];
 #ifdef VTO_BROKER_CLIENT
     static VtbReply info;
-    if(strcmp(title,VTB_TITLE)||strcmp(root,"ux0:data/VitaTranslateOffline")){g->state=VTO_GAME_NO_SELECTION;g->detail=VTB_DENIED;return 0;}
-    int br=vtb_client_open(&info);g->slot_a=info.slot_a;g->slot_b=info.slot_b;
+    if(strcmp(root,"ux0:data/VitaTranslateOffline")
+#ifndef VTH_GENERIC_HOOKS
+       ||strcmp(title,VTB_TITLE)
+#endif
+       ){g->state=VTO_GAME_NO_SELECTION;g->detail=VTB_DENIED;return 0;}
+    int br=vtb_client_open_for(title,&info);g->slot_a=info.slot_a;g->slot_b=info.slot_b;
     if(br){g->state=br==VTB_NO_SELECTION?VTO_GAME_NO_SELECTION:VTO_GAME_OPEN_DENIED;g->detail=info.detail?info.detail:br;return 0;}
     g->generation=info.generation;memcpy(g->pack,info.pack,sizeof(g->pack));
     if(!join(parent,root,"index")||!join(dir,parent,title)||!join(pack,dir,g->pack)||!join(db,pack,"index.sqlite")){g->state=VTO_GAME_DB_ERROR;g->detail=VTB_FORMAT;release_engine(g);return 0;}

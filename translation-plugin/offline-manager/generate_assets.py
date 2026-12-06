@@ -1,5 +1,6 @@
 from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
+import os
 
 root=Path('build');root.mkdir(exist_ok=True)
 fontpath='/System/Library/Fonts/STHeiti Medium.ttc'
@@ -21,6 +22,15 @@ labels={
     'of_desktop':('桌面翻譯',22),'of_hook':('Text Hook',22),
     'of_game':('選擇遊戲',24),'of_pack':('選擇翻譯檔',24),'of_none':('尚未選擇',22),
     'of_hook_ok':('已驗證擷取（1.01）',21),'of_hook_unknown':('Hook 相容性待驗證',21),
+    'of_hook_candidate':('Rubi 有規則・待實機驗證',21),'of_hook_absent':('尚無可用的上游規則',21),
+    'hook_manage':('Hook 規則管理',25),'hook_catalog_install':('安裝內建規則庫',24),'hook_custom_import':('匯入自訂 Hook 規則',24),
+    'hook_custom_disable':('停用自訂規則・使用內建',24),'hook_builtin':('內建規則庫',21),'hook_custom':('自訂規則',21),
+    'hook_valid':('已保存',21),'hook_invalid':('無效或版本不同',21),'hook_absent':('尚未安裝',21),
+    'hook_rule_saved':('規則已保存；待重開遊戲安全驗證',20),'hook_rule_failed':('失敗：檔案、格式或既有備份衝突',20),
+    'hook_rule_hint':('規則不是翻譯包；須通過遊戲版本及指令驗證',20),'hook_rule_confirm':('確認規則操作？',28),
+    'hook_rule_keep':('保留原始檔及舊規則備份，不修改 taiHEN',20),'hook_rule_restart':('設定於下次遊戲啟動時生效',21),
+    'policy_title':('本機翻譯設定',25),'policy_off':('完全停用 Hook',24),'policy_auto':('自動翻譯',24),'policy_manual':('手動翻譯',24),'policy_pause':('暫停查詢',24),
+    'policy_fuzzy':('模糊匹配',24),'policy_yes':('開',24),'policy_no':('關',24),'policy_hint':('模糊需新版索引，可能誤配；設定於重開遊戲生效',20),'policy_saved':('已保存此遊戲設定',21),'policy_bad':('無法保存設定；原資料保留',21),'policy_save':('保存設定',24),
     'of_choose':('選擇',24),'of_selected':('已選取',22),
     'of_dir_missing':('找不到匯入資料夾',22),'of_dir_error':('無法掃描資料夾',22),
     'of_no_files':('未找到 JSON 或 SQLite 檔案',22),'of_scan_limit':('檔案數量或名稱超出顯示限制',20),
@@ -48,6 +58,8 @@ labels={
 }
 for size in range(16,37,2):
     labels[f'of_sample_{size}']=('中文字幕預覽',size)
+if os.environ.get('VOU_INTEGRATED')=='1':
+    labels.update({'of_heading':('Vita Translate',34),'of_preview':('本機翻譯包管理',20),'pack_ready':('已選用翻譯包',20),'of_not_active':('索引已保存；請選用翻譯包',21),'of_fail':('匯入失敗，原有翻譯包保留',26)})
 out=['#ifndef VT_MANAGER_LABELS','#define VT_MANAGER_LABELS','#include <stdint.h>',
      'typedef struct {unsigned w,h;const uint8_t *bits;} Label;']
 for name,(s,size) in labels.items():

@@ -33,7 +33,8 @@ for p in (RESOURCE/'translation-plugin',RESOURCE/'translation-plugin/native-capt
 os.environ.setdefault('VITATRANSLATE_RESOURCES',str(RESOURCE/'translation-plugin'))
 import groq_admin as admin
 import prompt_store
-from plugin_pairing import personalize
+from rc_vpk import write_paired_vpk
+from plugin_pairing import SLOT
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes,serialization
 from cryptography.hazmat.primitives.asymmetric import ec
@@ -296,36 +297,56 @@ def pairing_bytes(host,port,token,point):
         raise ValueError('連線設定格式錯誤。')
     return struct.pack('!4s256sH64s65s',b'VTN1',host,int(port),token.encode('ascii'),point)
 
-def export_files(destination,cfg=None,existing_only=False):
+def installer_variant(cfg):
+    """Choose by saved connection information, independently of API setup."""
+    if not cfg:return 'offline'
+    try:
+        if cfg.get('mode') not in ('lan','remote'):raise ValueError()
+        pairing_bytes(cfg['endpoint'],cfg['endpoint_port'],cfg['token'],b'\x04'+b'\0'*64)
+    except (KeyError,TypeError,ValueError,AttributeError):return 'offline'
+    return 'full'
+
+def export_files(destination,cfg=None,existing_only=False,assets=None,require_api=True):
     cfg=cfg or read('native-remote.json')
     if not cfg:raise ValueError('請先儲存連線設定。')
-    if not api_configured():raise ValueError('請先完成 API 設定。')
+    if require_api and not api_configured():raise ValueError('請先完成 API 設定。')
     dest=Path(destination)
     dest.mkdir(parents=True,exist_ok=True,mode=0o700)
     if existing_only and not all((PRIVATE/n).is_file() for n in ('psv-tls-cert.pem','psv-tls-key.pem','manager-admin.json')):
         raise ValueError('既有配對憑證不完整，不會產生替代憑證。')
     point=cert_point()
     tokens={'vitatranslate-network.bin':cfg['token'],'vitatranslate-admin.bin':read('manager-admin.json')['token']}
-    base=RESOURCE/'desktop-assets'/'VitaTranslate.vpk'
-    plugin=RESOURCE/'desktop-assets'/'psv_translate_capture_v08.suprx'
+    assets=Path(assets) if assets is not None else RESOURCE/'desktop-assets'
+    base=assets/'VitaTranslate.vpk'
+    plugin=assets/'psv_translate_capture_v11.suprx'
+    if not plugin.is_file():plugin=assets/'psv_translate_capture_v10.suprx'
+    if not plugin.is_file():plugin=assets/'psv_translate_capture_v08.suprx'
     if not base.is_file() or not plugin.is_file():raise ValueError('此版本缺少通用 PSV 安裝檔。')
     payload={}
     for name,token in tokens.items():payload['payload/'+name]=pairing_bytes(cfg['endpoint'],cfg['endpoint_port'],token,point)
-    template=RESOURCE/'desktop-assets'/'capture-pairing-template.zlib'
+    template=assets/'capture-pairing-template.zlib'
     if not template.is_file():raise ValueError('缺少 PSV 配對模板。')
-    payload['payload/'+plugin.name]=personalize(plugin.read_bytes(),template.read_bytes(),payload['payload/vitatranslate-network.bin'])
     fd,tmp=tempfile.mkstemp(prefix='.vt-vpk-',dir=dest);os.close(fd)
     try:
-        with zipfile.ZipFile(base) as source, zipfile.ZipFile(tmp,'w',compression=zipfile.ZIP_DEFLATED) as target:
-            for info in source.infolist():
-                if info.filename.startswith('payload/'):raise ValueError('通用 VPK 不可包含私人配對資料。')
-                target.writestr(info,source.read(info))
-            for name,data in payload.items():target.writestr(name,data)
-        with zipfile.ZipFile(tmp) as result:
-            if result.testzip() is not None or any(result.read(name)!=data for name,data in payload.items()):raise ValueError('VPK 驗證失敗。')
+        write_paired_vpk(base,plugin.read_bytes(),template.read_bytes(),payload['payload/vitatranslate-network.bin'],payload['payload/vitatranslate-admin.bin'],tmp)
         os.replace(tmp,dest/'VitaTranslate.vpk')
     finally:
         if os.path.exists(tmp):os.unlink(tmp)
+    return dest
+
+def export_offline(destination,assets=None):
+    """Copy the bundled, unpaired installer without touching API or pairing state."""
+    assets=Path(assets) if assets is not None else RESOURCE/'desktop-assets'
+    base=assets/'VitaTranslate.vpk'
+    plugin=assets/'psv_translate_capture_v11.suprx'
+    if not base.is_file() or not plugin.is_file():raise ValueError('此版本缺少通用 PSV 安裝檔。')
+    with zipfile.ZipFile(base) as z:
+        names=z.namelist()
+        if len(names)!=len(set(names)) or any(n.startswith('payload/') for n in names) or not {'rc/plugin.suprx','rc/broker.skprx','hooks/profiles.vjhp','eboot.bin','sce_sys/param.sfo'}<=set(names):raise ValueError('離線安裝檔驗證失敗。')
+        data=z.read('rc/plugin.suprx')
+        if data!=plugin.read_bytes() or data.count(SLOT)!=1 or z.testzip() is not None:raise ValueError('離線安裝檔驗證失敗。')
+    dest=Path(destination);dest.mkdir(parents=True,exist_ok=True,mode=0o700)
+    safe_write(dest/'VitaTranslate-Offline.vpk',base.read_bytes())
     return dest
 
 def tailscale_cli():
