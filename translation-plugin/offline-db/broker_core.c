@@ -109,17 +109,22 @@ void vtb_run_prefs(const VtbIo *io,VtbPrefsWrite write,const char *title,const V
     unsigned op=q->header.op;if(op!=VTB_PREFS_GET&&op!=VTB_PREFS_SET)return;
     if(op==VTB_PREFS_SET&&(!write||!vtp_valid(q->fields)))return;
     char path[sizeof(VTB_ROOT)+sizeof("/prefs.a")];memcpy(path,VTB_ROOT_PREFIX,sizeof(VTB_ROOT_PREFIX)-1);memcpy(path+sizeof(VTB_ROOT_PREFIX)-1,title,9);memcpy(path+sizeof(VTB_ROOT)-1,"/prefs.a",sizeof("/prefs.a"));
-    VtpRecord p[2]={{0},{0}};unsigned absent=0;unsigned char b[VTP_BYTES+1];
+    VtpRecord p[2]={{0},{0}};unsigned absent=0,empty=0,io_failed=0;unsigned char b[VTP_BYTES+1];
     for(unsigned i=0;i<2;i++){
         path[sizeof(VTB_ROOT)-1+sizeof("/prefs.a")-2]=(char)('a'+i);
         int fd=io->open(path);
-        if(fd<0){if(fd==-2||fd==(int)0x80010002)absent++;continue;}
+        if(fd<0){if(fd==-2||fd==(int)0x80010002)absent++;else io_failed++;continue;}
         int n=io->read(fd,b,sizeof(b),0),cl=io->close(fd);
-        if(n>0&&cl>=0)p[i]=vtp_parse(b,(size_t)n);
+        if(n<0||cl<0){io_failed++;continue;}
+        if(n==0)empty++;else p[i]=vtp_parse(b,(size_t)n);
     }
     VtpRecord old=vtp_latest(p[0],p[1]);
-    if(op==VTB_PREFS_GET){if(!old.valid){r->status=absent==2?VTB_NO_SELECTION:VTB_FORMAT;return;}vtp_encode(r->data,old.gen,old.fields);r->length=VTP_BYTES;r->status=0;return;}
-    if(!old.valid&&absent!=2){r->status=VTB_FORMAT;return;}
+    if(op==VTB_PREFS_GET){if(!old.valid){r->status=io_failed?VTB_IO:absent+empty==2?VTB_NO_SELECTION:VTB_FORMAT;return;}vtp_encode(r->data,old.gen,old.fields);r->length=VTP_BYTES;r->status=0;return;}
+    /* Only confirmed zero-length slots may be treated as an interrupted
+     * first creation. Preserve other invalid records and never write after
+     * an I/O error, which could hide a valid record. */
+    if(io_failed){r->status=VTB_IO;return;}
+    if(!old.valid&&absent+empty!=2){r->status=VTB_FORMAT;return;}
     if(old.valid&&!memcmp(old.fields,q->fields,sizeof(old.fields))){r->status=0;return;}
     if(old.gen==UINT32_MAX||!vtp_encode(b,old.gen+1,q->fields)){r->status=VTB_FORMAT;return;}
     path[sizeof(VTB_ROOT)-1+sizeof("/prefs.a")-2]=!p[0].valid||(p[1].valid&&p[0].gen<=p[1].gen)?'a':'b';

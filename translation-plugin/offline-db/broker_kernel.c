@@ -3,6 +3,7 @@
  * Filesystem work runs on our own worker, not a game's syscall thread. */
 #include "broker_core.h"
 #include "prefs_record.h"
+#include "prefs_write.h"
 #include <psp2kern/kernel/cpu.h>
 #include <psp2kern/kernel/threadmgr.h>
 #include <psp2kern/kernel/sysmem.h>
@@ -46,8 +47,7 @@ static int write_prefs(const char *path,const unsigned char *data,unsigned n){
     if(rc==(int)0x80010002){rc=ksceIoMkdir(index,0777);if(rc<0)return rc;}else if(rc<0||!SCE_S_ISDIR(st.st_mode))return VTB_IO;
     rc=ksceIoGetstat(dir,&st);if(rc==(int)0x80010002){rc=ksceIoMkdir(dir,0777);if(rc<0)return rc;}else if(rc<0||!SCE_S_ISDIR(st.st_mode))return VTB_IO;
     int fd=ksceIoOpen(path,SCE_O_WRONLY|SCE_O_CREAT|SCE_O_TRUNC,0666);if(fd<0)return fd;
-    int got=ksceIoWrite(fd,data,n),sync=ksceIoSyncByFd(fd,0);
-    int cl=ksceIoClose(fd);return got==(int)n&&sync>=0&&cl>=0?0:VTB_IO;
+    return vtb_finish_prefs_write(fd,data,n,ksceIoWrite,ksceIoSyncByFd,ksceIoClose);
 }
 static void close_session(void){vtb_close(&session,&io);owner_thread=0;}
 

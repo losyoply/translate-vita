@@ -1080,13 +1080,23 @@ static int thread_main(SceSize args,void *argp) {
     }
 #endif
     uint64_t next_sync=0;
+#ifdef VTH_PERSIST
+    unsigned save_revision=0,save_failures=0;
+#endif
     /* If touch UI unavailable the existing Mac-triggered path remains usable. */
     unsigned ticks=0;
     while(running) {
 #ifdef VTH_PERSIST
         uint64_t stamp=(uint64_t)sceKernelGetSystemTimeWide();
         if(has_title&&settings_revision!=settings_saved&&stamp>=next_sync){
-            int rc=sync_local_prefs(1);report(45,rc);
+            unsigned revision=settings_revision;
+            if(revision!=save_revision){save_revision=revision;save_failures=0;}
+            if(save_failures<3){
+                int rc=sync_local_prefs(1);report(45,rc);
+                if(rc==VTB_IO||rc==VTB_FORMAT)save_failures=3;
+                else if(rc)save_failures++;
+                else save_failures=0;
+            }
             next_sync=stamp+500000u;
         }
 #endif
@@ -1128,7 +1138,7 @@ static int thread_main(SceSize args,void *argp) {
         sceKernelDelayThread(100000);
     }
 #ifdef VTH_PERSIST
-    if(has_title&&settings_revision!=settings_saved)sync_local_prefs(1);
+    if(has_title&&settings_revision!=settings_saved&&settings_revision!=save_revision)sync_local_prefs(1);
 #endif
     return 0;
 }
