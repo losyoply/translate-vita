@@ -36,6 +36,9 @@
 #include "../offline-db/broker_core.h"
 #ifdef VTH_POLICY
 #include "../offline-db/broker_client.h"
+#ifdef VTH_PERSIST
+#include "hybrid_startup.h"
+#endif
 #endif
 #endif
 #endif
@@ -109,6 +112,7 @@ static int owned_net;
 static uint32_t stage;
 #ifdef VTH_OFFLINE_TRIAL
 static SceUID hook_worker=-1;
+static unsigned hook_started;
 static unsigned hook_available,hook_has_line,hook_mode=VTH_AUTO,hook_request,hook_notice;
 #ifdef VTH_PERSIST
 static uint32_t policy_generation;
@@ -911,7 +915,7 @@ static void local_reflow(void){
 }
 static int local_thread(SceSize args,void *argp){
     (void)args;(void)argp;
-    int ready=0,site=0;
+    int ready=0,site=0,configured=0;
     if(!running||!ui_enabled)goto done;
     unsigned initial_mode=VTH_AUTO,fuzzy=0;
 #ifdef VTH_POLICY
@@ -937,6 +941,7 @@ static int local_thread(SceSize args,void *argp){
     site=1;
     if(sceKernelLockLwMutex(&panel_lock,1,0)<0){hook_diagnose(HD_LOCK,-1);goto done;}
     vth_configure(&hybrid,(VthMode)initial_mode,1,1,local_db.generation);subtitle_update();
+    configured=1;
     __atomic_store_n(&hook_available,1,__ATOMIC_RELEASE);
     sceKernelUnlockLwMutex(&panel_lock,1);
     while(running&&vtc_fits(free_user(),0)){
@@ -969,7 +974,7 @@ static int local_thread(SceSize args,void *argp){
 done:
     __atomic_store_n(&hook_available,0,__ATOMIC_RELEASE);
     __atomic_store_n(&hook_has_line,0,__ATOMIC_RELEASE);
-    if(sceKernelLockLwMutex(&panel_lock,1,0)>=0){vth_configure(&hybrid,VTH_OFF,0,0,0);subtitle_update();sceKernelUnlockLwMutex(&panel_lock,1);}
+    if(configured&&sceKernelLockLwMutex(&panel_lock,1,0)>=0){vth_configure(&hybrid,VTH_OFF,0,0,0);subtitle_update();sceKernelUnlockLwMutex(&panel_lock,1);}
     __atomic_store_n(&hook_notice,3,__ATOMIC_RELEASE);
     /* Broker CLOSE must be executed by its owner thread. If site release
      * cannot finish, module_stop retries after the thread has joined. */
@@ -1061,8 +1066,17 @@ static int thread_main(SceSize args,void *argp) {
        !memcmp(title_id,"PCSG01157",10)&&
 #endif
        vtc_fits(free_user(),64*1024)){
+#ifdef VTH_PERSIST
+        int gate=vth_startup_gate(startup_policy_rc,startup_mode,vtb_client_probe);
+        if(gate!=0){
+            if(gate!=VTH_START_DISABLED)hook_diagnose(gate==VTB_NO_SELECTION?HD_PACK:gate==VTB_FORMAT||gate==VTB_IO?HD_DB:HD_CORE,gate);
+        }else if(running)
+#endif
+        {
         hook_worker=sceKernelCreateThread("vtHook",local_thread,0x10000100,64*1024,0,0,0);
         if(hook_worker>=0&&sceKernelStartThread(hook_worker,0,0)<0){sceKernelDeleteThread(hook_worker);hook_worker=-1;}
+        if(hook_worker>=0)hook_started=1;
+        }
     }
 #endif
     uint64_t next_sync=0;
@@ -1137,7 +1151,7 @@ int module_stop(SceSize argc,const void *args) {
     if(worker>=0){unsigned timeout=6000000;if(sceKernelWaitThreadEnd(worker,0,&timeout)<0)return SCE_KERNEL_STOP_FAIL;sceKernelDeleteThread(worker);worker=-1;}
 #ifdef VTH_OFFLINE_TRIAL
     if(hook_worker>=0){unsigned timeout=6000000;if(sceKernelWaitThreadEnd(hook_worker,0,&timeout)<0)return SCE_KERNEL_STOP_FAIL;sceKernelDeleteThread(hook_worker);hook_worker=-1;}
-    if(vth_site_close()!=VTH_SITE_OFF)return SCE_KERNEL_STOP_FAIL;
+    if(hook_started&&vth_site_close()!=VTH_SITE_OFF)return SCE_KERNEL_STOP_FAIL;
 #endif
     /* Do not terminate a game-owned network session. If we own it, release only
        at explicit unload; normal game exit reclaims the process's memory. */

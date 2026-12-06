@@ -23,6 +23,7 @@ int vtb_client_sc3(void *out,unsigned bytes){if(!out||!bytes||bytes>16384)return
 int vtb_client_sfo(unsigned location,void *out,unsigned cap){if(!out||!cap||location>VTB_SFO_GRO_APP)return VTB_INVALID;int rc=call(VTB_SFO,location,0);if(rc)return rc;if(!reply.length||reply.length>VTB_PAGE||reply.length>cap||reply.size!=reply.length)return VTB_FORMAT;memcpy(out,reply.data,reply.length);return (int)reply.length;}
 int vtb_client_policy(unsigned *mode,unsigned *fuzzy){if(!mode||!fuzzy)return VTB_INVALID;int rc=call(VTB_POLICY,0,0);if(rc)return rc;if(reply.length!=2||reply.data[0]>3||reply.data[1]>1)return VTB_FORMAT;*mode=reply.data[0];*fuzzy=reply.data[1];return 0;}
 int vtb_client_policy_revision(unsigned *mode,unsigned *fuzzy,uint32_t *gen){int rc=vtb_client_policy(mode,fuzzy);if(!rc&&gen)*gen=reply.generation;return rc;}
+int vtb_client_probe(void){int rc=call(VTB_PROBE,0,0);if(rc)return rc;return reply.ticket||reply.length||reply.size||reply.generation?VTB_FORMAT:0;}
 /* Independent reply buffer: settings thread never touches the Hook owner's
  * SQLite session or its shared reply. */
 int vtb_client_prefs(uint32_t fields[18],int save){

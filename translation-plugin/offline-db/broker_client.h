@@ -10,6 +10,7 @@ int vtb_client_sc3(void *out,unsigned bytes);
 int vtb_client_sfo(unsigned location,void *out,unsigned cap);
 int vtb_client_policy(unsigned *mode,unsigned *fuzzy);
 int vtb_client_policy_revision(unsigned *mode,unsigned *fuzzy,uint32_t *gen);
+int vtb_client_probe(void);
 int vtb_client_prefs(uint32_t fields[18],int save);
 int vtb_client_read(void *,unsigned,uint32_t);
 void vtb_client_close(void);

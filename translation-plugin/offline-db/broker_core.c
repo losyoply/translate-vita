@@ -70,19 +70,28 @@ void vtb_run_title(VtbState *s,const VtbIo *io,int pid,const char *title,const V
         r->data[0]=(unsigned char)(cur.valid?cur.mode:1);r->data[1]=(unsigned char)(cur.valid?cur.fuzzy:0);r->generation=cur.gen;r->length=2;r->status=0;return;
     }
 #endif
-    if(q->op==VTB_OPEN){
+    if(q->op==VTB_OPEN||q->op==VTB_PROBE){
+        int probe=q->op==VTB_PROBE;
         if(q->ticket||q->offset||q->length)return;
         if(s->owner&&(s->owner!=pid||strcmp(s->title,title))){r->status=VTB_BUSY;return;}
-        vtb_close(s,io);
+        if(probe){if(s->owner||s->fd>=0){r->status=VTB_BUSY;return;}}
+        else vtb_close(s,io);
         char selpath[sizeof(VTB_ROOT)+sizeof("/selection.a")];memcpy(selpath,root,sizeof(root)-1);memcpy(selpath+sizeof(root)-1,"/selection.a",sizeof("/selection.a"));
         VtoSelection a=slot(io,selpath,&r->slot_a);selpath[sizeof(root)-1+sizeof("/selection.a")-2]='b';
         VtoSelection b=slot(io,selpath,&r->slot_b),sel=vto_selection_latest(a,b);
-        if(!sel.valid){r->status=VTB_NO_SELECTION;return;}
+        if(!sel.valid){
+            r->status=VTB_NO_SELECTION;
+            if(probe){int a_missing=r->slot_a==-2||r->slot_a==(int)0x80010002,b_missing=r->slot_b==-2||r->slot_b==(int)0x80010002;
+                if(!a_missing||!b_missing)r->status=(r->slot_a==VTB_FORMAT||r->slot_b==VTB_FORMAT)?VTB_FORMAT:VTB_IO;}
+            return;
+        }
         char path[sizeof(VTB_ROOT)+1+17+sizeof("/index.sqlite")];memcpy(path,root,sizeof(root)-1);size_t n=sizeof(root)-1;path[n++]='/';memcpy(path+n,sel.id,17);n+=17;memcpy(path+n,"/index.sqlite",sizeof("/index.sqlite"));
         int fd=io->open(path);if(fd<0){r->status=VTB_IO;r->detail=fd;return;}
         uint32_t size=0;unsigned char h[100];int rc=io->size(fd,&size);
         if(rc>=0)rc=io->read(fd,h,sizeof(h),0);
         if(rc!=(int)sizeof(h)||size<4096||size>VTB_MAX_DB||size%4096||memcmp(h,"SQLite format 3\0",16)||h[16]!=16||h[17]||h[18]!=1||h[19]!=1){io->close(fd);r->status=rc<0?VTB_IO:VTB_FORMAT;r->detail=rc;return;}
+        /* Preflight owns no session, ticket or persistent file handle. */
+        if(probe){rc=io->close(fd);r->status=rc<0?VTB_IO:0;r->detail=rc<0?rc:0;return;}
         if(s->next==UINT32_MAX){io->close(fd);r->status=VTB_STALE;return;}
         s->fd=fd;s->owner=pid;s->ticket=++s->next;s->size=size;s->generation=sel.gen;memcpy(s->pack,sel.id,17);memcpy(s->title,title,10);describe(s,r);r->status=0;return;
     }
