@@ -1,11 +1,11 @@
-name: Pre4 startup gate test release
+name: Integrated desktop test release
 on:
-  push:
-    branches: [release/pre4-gate-ebad924]
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
   package:
+    if: github.ref == 'refs/heads/main'
     strategy:
       fail-fast: false
       matrix:
@@ -18,10 +18,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ github.sha }}
           path: packaging
       - uses: actions/checkout@v4
         with:
-          ref: ebad924cf844b01d244fd7b0d45e39a3d1d26fcc
+          ref: ${{ github.sha }}
           path: app
       - uses: actions/setup-python@v5
         with:
@@ -41,8 +42,9 @@ jobs:
         working-directory: app
         shell: bash
         run: |
-          test "$(git rev-parse HEAD)" = ebad924cf844b01d244fd7b0d45e39a3d1d26fcc
-          python -c 'import hashlib,pathlib,zipfile; p=pathlib.Path("desktop-assets"); v=p/"VitaTranslate.vpk"; assert hashlib.sha256(v.read_bytes()).hexdigest()=="3662b034291d8e4914455b3cbfdbe65df49e6fe354539fffadfda5abb9cbf1f1"; z=zipfile.ZipFile(v); assert z.testzip() is None and not any(n.startswith("payload/") for n in z.namelist()); assert z.read("rc/plugin.suprx")== (p/"psv_translate_capture_v11.suprx").read_bytes()'
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git diff --exit-code HEAD
+          python -c 'import hashlib,pathlib,zipfile; p=pathlib.Path("desktop-assets"); v=p/"VitaTranslate.vpk"; print("VPK SHA-256:",hashlib.sha256(v.read_bytes()).hexdigest()); z=zipfile.ZipFile(v); assert z.testzip() is None and not any(n.startswith("payload/") for n in z.namelist()); assert z.read("rc/plugin.suprx")== (p/"psv_translate_capture_v11.suprx").read_bytes()'
           python -m pip install -r requirements-desktop.txt
       - name: Build original macOS helper
         if: runner.os == 'macOS'
@@ -124,4 +126,5 @@ jobs:
           test -s VitaTranslate-macOS-arm64.zip
           test -s VitaTranslate-Windows-x64.zip
           sha256sum *.zip > SHA256SUMS.txt
-          gh release create v1.0.0-pre4-gate-ebad924 *.zip SHA256SUMS.txt --target ebad924cf844b01d244fd7b0d45e39a3d1d26fcc --draft --prerelease --title 'Vita Translate Pre4 startup fix (ebad924)' --notes 'Owner test build of ebad924cf844b01d244fd7b0d45e39a3d1d26fcc. Original Pre4 font/labels/UI/manager preserved; only the offline worker startup gate and required plugin binaries changed. Both desktop apps use the same source and VPK. Windows index helper uses the existing host-only Unicode path compatibility patch on the separate packaging branch. v11 paths retained: remove previous Vita Translate v11 core/plugin entries and reboot before clean installation. No real pairing data bundled. Hardware validation and redistribution review remain pending.'
+          short="${GITHUB_SHA:0:7}"
+          gh release create "v1.0.0-pre4-test-${short}" *.zip SHA256SUMS.txt --target "$GITHUB_SHA" --draft --prerelease --title "Vita Translate integrated test ($short)" --notes "Owner test build of ${GITHUB_SHA} from main. Both desktop apps use the same source and VPK. Windows index helper uses the existing host-only Unicode path compatibility patch during packaging. v11 paths retained: remove previous Vita Translate v11 core/plugin entries and reboot before clean installation. No real pairing data bundled. Hardware validation and redistribution review remain pending."
