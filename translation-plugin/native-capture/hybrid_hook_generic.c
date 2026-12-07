@@ -87,6 +87,12 @@ static size_t call_decode(const VjoStreamSnap *s,char *out,size_t cap){
     size_t n=vjo_hook_decode(s->encoding,s->raw,s->n,out,cap,0);
     return n?vjo_hook_clean(out,n):0;
 }
+static size_t call_match_text(char *out,size_t n,VthCallMatch match,void *ctx){
+    if(!n)return 0;
+    if(match(ctx,out,n))return n;
+    size_t k=vt_call_unwrap(out,n);
+    return k&&k<n&&match(ctx,out,k)?k:0;
+}
 size_t vth_call_poll(char *out,size_t cap,VthCallMatch match,void *ctx){
     if(!out||cap<VTH_CAPTURE_CAP||!match||!vth_call_active()||
        !__atomic_load_n(&live,__ATOMIC_ACQUIRE))return 0;
@@ -96,7 +102,8 @@ size_t vth_call_poll(char *out,size_t cap,VthCallMatch match,void *ctx){
         if(!vjo_stream_read(&call_slots[i],i+1,call_base,s)||s->kind!=VT_CALL_KIND||
            !vt_call_new(&learning.slot[i],s->key,s->seq))continue;
         size_t n=call_decode(s,out,cap);
-        if(!n||!match(ctx,out,n))continue;
+        n=call_match_text(out,n,match,ctx);
+        if(!n)continue;
         uint32_t h=2166136261u;for(size_t j=0;j<n;j++)h=(h^(uint8_t)out[j])*16777619u;
         if(!h)h=1;
         vt_call_prove(&learning.slot[i],h);
@@ -119,8 +126,9 @@ size_t vth_call_poll(char *out,size_t cap,VthCallMatch match,void *ctx){
             vjo_stream_unlock(p);
         }
     }
-    seen=s->seq;
-    return call_decode(s,out,cap);
+    size_t n=call_match_text(out,call_decode(s,out,cap),match,ctx);
+    if(n)seen=s->seq;
+    return n;
 }
 extern void vjo_hooks_observer_0(void),vjo_hooks_observer_1(void),vjo_hooks_observer_2(void),vjo_hooks_observer_3(void),vjo_hooks_observer_4(void),vjo_hooks_observer_5(void),vjo_hooks_observer_6(void),vjo_hooks_observer_7(void);
 static void (*const observers[SITES])(void)={vjo_hooks_observer_0,vjo_hooks_observer_1,vjo_hooks_observer_2,vjo_hooks_observer_3,vjo_hooks_observer_4,vjo_hooks_observer_5,vjo_hooks_observer_6,vjo_hooks_observer_7};
