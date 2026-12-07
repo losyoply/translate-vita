@@ -7,7 +7,7 @@ for test in test_hybrid_state test_hybrid_parallel test_hybrid_skip; do
   "${CC:-cc}" -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -pthread "$HERE/hybrid_state.c" "$HERE/$test.c" -o "$OUT/$test"
   "$OUT/$test"
 done
-for test in test_capture test_layout test_panel test_prefs test_render_guard test_hybrid_button; do
+for test in test_capture test_layout test_panel test_prefs test_render_guard test_hybrid_button test_call_event_trial; do
   "${CC:-cc}" -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined "$HERE/$test.c" -o "$OUT/$test"
   "$OUT/$test"
 done

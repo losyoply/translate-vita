@@ -182,10 +182,35 @@ static int lookup_stmt(sqlite3_stmt *s,const char *k,size_t kn,char *out,size_t 
     return r;
 }
 int vto_lookup(VtoIndex *x,const char *k,size_t kn,char *out,size_t cap,size_t *n){return lookup_stmt(x?x->lookup:0,k,kn,out,cap,n);}
-int vto_lookup_match(VtoIndex *x,const char *k,size_t kn,char *out,size_t cap,size_t *n,int fuzzy){
+static int lookup_exact_norm(VtoIndex *x,const char *k,size_t kn,char *out,size_t cap,size_t *n){
     int r=vto_lookup(x,k,kn,out,cap,n);if(r!=VTO_MISS||!x->norm_lookup)return r;
     char norm[VTO_KEY_MAX+1];size_t nn=vto_normalize(k,kn,norm);if(!nn)return VTO_MISS;
-    r=lookup_stmt(x->norm_lookup,norm,nn,out,cap,n);if(r!=VTO_MISS||!fuzzy||!x->fuzzy_lookup)return r;
+    return lookup_stmt(x->norm_lookup,norm,nn,out,cap,n);
+}
+int vto_lookup_layout(VtoIndex *x,const char *k,size_t kn,char *out,size_t cap,size_t *n,char *resolved,size_t *resolved_n){
+    if(resolved_n)*resolved_n=0;
+    int r=lookup_exact_norm(x,k,kn,out,cap,n);
+    const char *found=k;size_t fn=kn;
+    char variant[VTO_KEY_MAX+1];
+    if(r==VTO_MISS&&kn<=VTO_KEY_MAX&&vto_utf8(k,kn)){
+        memcpy(variant,k,kn);variant[kn]=0;
+        size_t vn=vto_unwrap(variant,kn);
+        if(vn&&vn<kn){r=lookup_exact_norm(x,variant,vn,out,cap,n);found=variant;fn=vn;}
+        if(r==VTO_MISS&&vn){
+            size_t cn=vto_compact_layout(variant,vn);
+            if(cn&&cn<vn){r=lookup_exact_norm(x,variant,cn,out,cap,n);found=variant;fn=cn;}
+        }
+    }
+    if(r==VTO_EXACT&&resolved_n){
+        if(resolved){memmove(resolved,found,fn);resolved[fn]=0;}
+        *resolved_n=fn;
+    }
+    return r;
+}
+int vto_lookup_match(VtoIndex *x,const char *k,size_t kn,char *out,size_t cap,size_t *n,int fuzzy){
+    int r=vto_lookup_layout(x,k,kn,out,cap,n,0,0);
+    if(r!=VTO_MISS||!fuzzy||!x->fuzzy_lookup)return r;
+    char norm[VTO_KEY_MAX+1];size_t nn=vto_normalize(k,kn,norm);if(!nn)return VTO_MISS;
     if(!vto_fuzzy_setting_valid((unsigned)fuzzy))return VTO_INVALID;
     unsigned threshold=vto_fuzzy_threshold((unsigned)fuzzy);if(threshold>=100)return VTO_MISS;
     uint32_t query[VTO_KEY_MAX],candidate[VTO_KEY_MAX];unsigned qn=vto_codepoints(norm,nn,query);if(qn<3)return VTO_MISS;
