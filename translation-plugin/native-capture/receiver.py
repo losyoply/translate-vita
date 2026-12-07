@@ -95,12 +95,55 @@ def handle_packet(s,token,directory,prefix=None):
     return meta
 
 
+TEXT_MAX=3072
+
+def handle_text(s,token,directory):
+    """VTT1: the console recognised the line itself. Store the text as a capture so
+    the normal result path applies, but write no image and skip OCR on this side."""
+    auth,job,length=struct.unpack('!64sII',read_exact(s,76))
+    if not hmac.compare_digest(auth,token.encode()):raise ValueError('authentication failed')
+    if not 0<length<=TEXT_MAX:raise ValueError('invalid text length')
+    text=read_exact(s,length).decode('utf-8','replace').strip()
+    name='native-'+uuid.uuid4().hex[:12]
+    meta={'image_id':name+'.app.png','sequence':job,'text':text,'source':'local-ocr'}
+    with CAPTURE_LOCK:
+        atomic_json(directory/(name+'.json'),meta)
+        prune_captures(directory,name)
+    s.sendall(b'K')
+    return meta
+
+
 def handle_control(s,token):
     auth,stage,rc,last_job=struct.unpack('!64sIiI',read_exact(s,76))
     if not hmac.compare_digest(auth,token.encode()):raise ValueError('authentication failed')
     job=native_control.poll(stage,rc,last_job)
     s.sendall(struct.pack('!cI',b'C' if job else b'N',job))
 
+
+RESULT_LONG_POLL=2.5   # seconds a result request may wait before answering "pending"
+
+def result_reply(directory,job,custom,geometry):
+    """The bytes to answer a VTR2, or None while the analysis is still running.
+
+    Pulled out of handle_result so the long poll can ask repeatedly without
+    re-doing the socket work."""
+    # Match the exact capture ID, not the latest unrelated screenshot.
+    for p in sorted(directory.glob('native-*.json'),key=lambda x:x.stat().st_mtime,reverse=True)[:200]:
+        if p.name.endswith('.result.json'):continue
+        try:meta=json.loads(p.read_text())
+        except (OSError,ValueError):continue
+        if meta.get('sequence')!=job:continue
+        result=directory/(p.stem+'.result.json')
+        if not result.exists():return None
+        try:data=json.loads(result.read_text())
+        except (OSError,ValueError):return None
+        if data.get('status')=='ready':
+            try:pages=subtitle_bitmap.render_custom(data['analysis'],*geometry) if custom else subtitle_bitmap.render_pages(data['analysis'])
+            except (OSError,ValueError,KeyError):return b'E\x00'
+            return b'R'+bytes([len(pages)])+b''.join(pages)
+        if data.get('status') in ('error','superseded'):return b'E\x00'
+        return None
+    return None
 
 def handle_result(s,token,directory,custom=False):
     auth,job=struct.unpack('!64sI',read_exact(s,68))
@@ -109,23 +152,20 @@ def handle_result(s,token,directory,custom=False):
     if geometry:
         w,h,font=geometry
         if not(256<=w<=896 and w%8==0 and 96<=h<=256 and 16<=font<=36):raise ValueError('invalid geometry')
-    # Match the exact capture ID, not the latest unrelated screenshot.
-    for p in sorted(directory.glob('native-*.json'),key=lambda x:x.stat().st_mtime,reverse=True)[:200]:
-        if p.name.endswith('.result.json'):continue
-        try:meta=json.loads(p.read_text())
-        except (OSError,ValueError):continue
-        if meta.get('sequence')!=job:continue
-        result=directory/(p.stem+'.result.json')
-        if not result.exists():break
-        try:data=json.loads(result.read_text())
-        except (OSError,ValueError):break
-        if data.get('status')=='ready':
-            try:pages=subtitle_bitmap.render_custom(data['analysis'],*geometry) if custom else subtitle_bitmap.render_pages(data['analysis'])
-            except (OSError,ValueError,KeyError):s.sendall(b'E\x00');return
-            s.sendall(b'R'+bytes([len(pages)])+b''.join(pages));return
-        if data.get('status') in ('error','superseded'):s.sendall(b'E\x00');return
-        break
-    s.sendall(b'P\x00')
+    # Hold the request until the analysis finishes: the Vita's TLS handshake costs
+    # hundreds of milliseconds, so answering "pending" at once makes every poll pay
+    # for another one. One held request is answered the moment the result exists.
+    deadline=time.monotonic()+RESULT_LONG_POLL
+    while True:
+        reply=result_reply(directory,job,custom,geometry)
+        if reply is not None:
+            try:s.sendall(reply)
+            except OSError:pass
+            return
+        if time.monotonic()>=deadline:break
+        time.sleep(0.05)
+    try:s.sendall(b'P\x00')
+    except OSError:pass
 
 
 def atomic_json(path,data):
@@ -135,27 +175,33 @@ def atomic_json(path,data):
 def analyze_capture(meta,directory,translate=True):
     """Analyze after ACK, never block the Vita socket on AI inference."""
     name=meta['image_id'];path=directory/(name.removesuffix('.app.png')+'.result.json')
+    text=meta.get('text')
     with CAPTURE_LOCK:
         image=directory/name
-        if not image.is_file():return {'image_id':name,'status':'superseded'}
+        if text is None and not image.is_file():return {'image_id':name,'status':'superseded'}
         # Hold the image in memory so replacing the previous disk capture cannot
         # invalidate an analysis that has already started.
-        encoded=base64.b64encode(image.read_bytes()).decode('ascii')
+        encoded=None if text is not None else base64.b64encode(image.read_bytes()).decode('ascii')
         atomic_json(path,{'image_id':name,'status':'processing'})
     try:
-        payload={'image_base64':encoded,'translate':translate,'input_mode':'image'}
-        if 'input_mode' in meta:
-            payload.update(reasoning_effort=meta['reasoning_effort'])
-        x,y,w,h=meta['bbox']
-        if (x,y,w,h)!=(0,0,meta['frame_width'],meta['frame_height']):
-            payload['regions']=[{'bbox':[x,y,w,h],'orientation':'auto'}]
+        if text is not None:
+            # On-device OCR: the console already read the line, so only the
+            # translation step runs (no image, no OCR on this side).
+            payload={'text':text,'translate':translate}
+        else:
+            payload={'image_base64':encoded,'translate':translate,'input_mode':'image'}
+            if 'input_mode' in meta:
+                payload.update(reasoning_effort=meta['reasoning_effort'])
+            x,y,w,h=meta['bbox']
+            if (x,y,w,h)!=(0,0,meta['frame_width'],meta['frame_height']):
+                payload['regions']=[{'bbox':[x,y,w,h],'orientation':'auto'}]
         port=int(os.environ.get('VITATRANSLATE_API_PORT','18765'))
         r=requests.post(f'http://127.0.0.1:{port}/api/analyze',json=payload,timeout=(5,255));r.raise_for_status()
         result={'image_id':name,'status':'ready','analysis':r.json()}
     except (requests.RequestException,ValueError) as e:
         result={'image_id':name,'status':'error','error':type(e).__name__}
     with CAPTURE_LOCK:
-        if image.is_file():atomic_json(path,result)
+        if text is not None or image.is_file():atomic_json(path,result)
         else:return {'image_id':name,'status':'superseded'}
     return result
 

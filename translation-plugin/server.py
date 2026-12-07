@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field
 from PIL import Image
 import native_control
 import groq_admin
+import luna_backend
 import prompt_store
 
 ROOT = Path(os.environ.get('VITATRANSLATE_DATA',str(Path(__file__).resolve().parent.parent)))
@@ -40,6 +41,8 @@ class Region(BaseModel):
 class Analyze(BaseModel):
     image_id: str | None = None
     image_base64: str | None = None
+    # Text already recognised on the console (on-device OCR): no image is needed.
+    text: str | None = Field(default=None, max_length=4000)
     regions: list[Region] = Field(default_factory=list, max_length=MAX_REGIONS)
     translate: bool = True
     context: str = Field(default='', max_length=3000)
@@ -51,6 +54,12 @@ def settings():
     # Local configuration is intentionally outside source control. Never return secrets.
     p = PRIVATE / 'translation.json'
     raw = json.loads(p.read_text()) if p.exists() else {}
+    luna=groq_admin.read_json(PRIVATE/'luna-api.json',{}) or {}
+    if luna.get('active') is True:
+        # LunaTranslator keeps its own models, keys and prompt; we only relay text.
+        return {'provider':'luna','base_url':luna.get('base_url',''),
+                'translator':luna.get('translator',''),'model':'LunaTranslator','api_key':'',
+                'timeout_seconds':max(5,min(240,int(luna.get('timeout_seconds',90))))}
     custom=groq_admin.read_json(PRIVATE/'custom-api.json',{}) or {}
     if custom.get('active') is True:
         return {'provider':'custom','base_url':custom.get('base_url',''),
@@ -101,6 +110,8 @@ def run(args, timeout=25):
 
 
 def upstream(cfg, prompt, data, effort='low', image_url=None):
+    if cfg.get('provider')=='luna':
+        return luna_backend.translate_image(cfg, image_url)
     headers = {'Content-Type': 'application/json'}
     if cfg['api_key']:
         headers['Authorization'] = 'Bearer ' + cfg['api_key']
@@ -173,7 +184,7 @@ def upstream(cfg, prompt, data, effort='low', image_url=None):
 def translate_image(im, req, *, cfg=None):
     """One bounded image request per selected rectangle; never run OCR in this mode."""
     if cfg is None:cfg=settings()
-    if cfg['provider'] not in ('groq','custom'):raise HTTPException(503,'Image translation is not configured')
+    if cfg['provider'] not in ('groq','custom','luna'):raise HTTPException(503,'Image translation is not configured')
     regions=req.regions or [Region(bbox=[0,0,im.width,im.height],orientation='auto')]
     results=[];calls=0
     with TRANSLATION_LOCK:
@@ -186,7 +197,7 @@ def translate_image(im, req, *, cfg=None):
             if max(crop.size)<=700:crop=crop.resize((w*2,h*2),Image.Resampling.LANCZOS)
             buf=io.BytesIO();crop.save(buf,format='PNG')
             data='data:image/png;base64,'+base64.b64encode(buf.getvalue()).decode('ascii')
-            r={'bbox':region.bbox,'orientation':region.orientation,'text':'','confidence':None,'id':f'r{i+1}','engine':'groq-vision' if cfg['provider']=='groq' else 'custom-vision'}
+            r={'bbox':region.bbox,'orientation':region.orientation,'text':'','confidence':None,'id':f'r{i+1}','engine':{'groq':'groq-vision','luna':'luna-ocr'}.get(cfg['provider'],'custom-vision')}
             result=upstream(cfg,prompt,{'context':req.context,'task':'辨識並翻譯此圖'},req.reasoning_effort,data);calls+=1
             if result['translation_status']=='translated':
                 value=result['translation'].strip()
@@ -204,7 +215,10 @@ def translate_image(im, req, *, cfg=None):
 @app.get('/api/status')
 def status():
     cfg = settings()
-    return {'mode':'image', 'translation_configured': bool(cfg['provider'] in ('groq','custom') and cfg['base_url'] and cfg['model'] and cfg['api_key']), 'model': cfg['model'] or None, 'provider': cfg['provider']}
+    provider=cfg['provider']
+    configured=(provider=='luna' and bool(cfg.get('base_url'))) or (
+        provider in ('groq','custom') and bool(cfg['base_url'] and cfg['model'] and cfg['api_key']))
+    return {'mode':'image', 'translation_configured': configured, 'model': cfg['model'] or None, 'provider': provider}
 
 
 @app.get('/api/images')
@@ -267,10 +281,32 @@ if os.environ.get('VITATRANSLATE_PRIVATE_WORKBENCH')=='1':
         return {'image_id':game.name if game.exists() else path.name,'game_plane':game.exists()}
 
 
+def translate_detected_text(text, req, *, cfg=None):
+    """On-device OCR path: the console already recognised the line, so only the
+    translation step runs (no image decoding, no OCR)."""
+    if cfg is None:cfg=settings()
+    engine={'groq':'groq-vision','luna':'luna-ocr'}.get(cfg['provider'],'custom-vision')
+    region={'bbox':[0,0,0,0],'orientation':'horizontal','text':text,'confidence':None,'id':'r1','engine':engine}
+    if not req.translate:return [region],0
+    if cfg['provider']=='luna':
+        result=luna_backend.translate_only(cfg,text)
+    else:
+        result={'translation':None,'translation_status':'not_configured'}
+    region.update(result)
+    return [region],1
+
+
 @app.post('/api/analyze')
 def analyze(req: Analyze):
-    im=load_image(req)
     start=time.perf_counter()
+    # Text input from an on-device OCR pass: no image is uploaded at all.
+    if req.text is not None:
+        results,calls=translate_detected_text(req.text,req)
+        return {'width':0,'height':0,'regions':results,
+                'mode':'text','reasoning_effort':req.reasoning_effort,
+                'detected_count':len(results),'translation_requests':calls,
+                'total_ms':round((time.perf_counter()-start)*1000,1)}
+    im=load_image(req)
     # Old plugins/clients can still send an OCR flag; only the image route runs.
     results,calls=translate_image(im,req) if req.translate else ([],0)
     return {'width':im.width,'height':im.height,'regions':results,
