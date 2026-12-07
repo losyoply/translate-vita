@@ -23,7 +23,17 @@ labels={
     'effort':('思考程度',23),'none':('關閉',22),'low':('低',22),'medium':('中',22),'high':('高',22),
     'reset_short':('恢復字幕預設',20),
 }
-fontpath='/System/Library/Fonts/STHeiti Medium.ttc'
+import os
+def _label_font():
+    override=os.environ.get('VTC_LABEL_FONT')
+    if override:return override
+    if os.name=='nt':
+        fonts=Path(os.environ.get('WINDIR','C:/Windows'))/'Fonts'
+        for name in ('msjh.ttc','msjhbd.ttc','msyh.ttc','msmingliu.ttc','simsun.ttc','segoeui.ttf'):
+            if (fonts/name).is_file():return str(fonts/name)
+        return str(fonts/'msjh.ttc')
+    return '/System/Library/Fonts/STHeiti Medium.ttc'
+fontpath=_label_font()
 out=['#ifndef VTC_LABELS_H','#define VTC_LABELS_H','#include <stdint.h>','typedef struct {unsigned w,h;const uint8_t *bits;} VtcLabel;']
 for name,(s,size) in labels.items():
     f=ImageFont.truetype(fontpath,size,index=0)
@@ -32,4 +42,5 @@ for name,(s,size) in labels.items():
     out.append('static const uint8_t label_'+name+'_data[]={'+','.join(map(str,im.tobytes()))+'};')
     out.append('static const VtcLabel label_'+name+'={'+str(w)+','+str(h)+',label_'+name+'_data};')
 out.append('#endif')
+Path('build').mkdir(exist_ok=True)
 Path('build/ui_labels.h').write_text('\n'.join(out)+'\n')

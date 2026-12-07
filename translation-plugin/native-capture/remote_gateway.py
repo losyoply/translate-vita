@@ -53,6 +53,11 @@ class Handler(socketserver.BaseRequestHandler):
                     groq_admin.exchange(s,getattr(self.server,'admin_token',''),receiver.read_exact)
                 elif prefix==b'VTK2':
                     groq_admin.exchange_v2(s,getattr(self.server,'admin_token',''),receiver.read_exact)
+                elif prefix==b'VTT1':
+                    # Local OCR: the console sends the recognised text, not the frame.
+                    meta=receiver.handle_text(s,self.server.token,self.server.directory)
+                    print(json.dumps(meta),flush=True)
+                    self.server.analysis.submit(meta)
                 elif prefix in (b'VTC1',b'VTC2'):
                     # Authenticate and validate before allocating payload or
                     # starting AI inference. Bound accepted captures to 12/minute.
