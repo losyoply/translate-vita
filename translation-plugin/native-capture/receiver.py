@@ -143,7 +143,9 @@ def result_reply(directory,job,custom,geometry):
             return b'R'+bytes([len(pages)])+b''.join(pages)
         if data.get('status') in ('error','superseded'):return b'E\x00'
         return None
-    return None
+    # Captures are recorded before ACK. Unknown/pruned jobs need not wait
+    # for a result that cannot belong to a current capture.
+    return b'P\x00'
 
 def handle_result(s,token,directory,custom=False):
     auth,job=struct.unpack('!64sI',read_exact(s,68))
