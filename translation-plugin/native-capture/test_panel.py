@@ -4,6 +4,7 @@ import struct
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 from PIL import Image
 import receiver
@@ -32,5 +33,16 @@ class PanelTest(unittest.TestCase):
                     return header,raw
             self.assertEqual(request(123),(b'R\x01',pages[0]))
             self.assertEqual(request(456),(b'P\x00',b''))
+            # A known capture should still benefit from the PR's long poll.
+            (p/'native-test.result.json').unlink()
+            self.assertIsNone(receiver.result_reply(p,123,False,None))
+            def finish(_seconds):
+                (p/'native-test.result.json').write_text(json.dumps({'status':'ready','analysis':analysis}))
+            with patch('receiver.time.sleep',side_effect=finish) as wait:
+                self.assertEqual(request(123),(b'R\x01',pages[0]))
+                wait.assert_called_once()
+            (p/'native-test.result.json').unlink()
+            with patch('receiver.RESULT_LONG_POLL',0):
+                self.assertEqual(request(123),(b'P\x00',b''))
 
 if __name__=='__main__':unittest.main()
