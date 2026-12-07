@@ -21,5 +21,10 @@ int main(void){
     assert(vth_menu_action(1,568,160)==VTH_MENU_NONE);
     assert(vth_menu_action(1,577,160)==VTH_MENU_NONE);
     assert(vth_menu_action(0,600,160)==VTH_MENU_NONE);
+    assert(vth_fuzzy_action(1,398,198)==VTH_MENU_FUZZY_MINUS);
+    assert(vth_fuzzy_action(1,749,241)==VTH_MENU_FUZZY_PLUS);
+    assert(vth_fuzzy_action(1,580,220)==VTH_MENU_NONE);
+    assert(vth_fuzzy_action(1,700,252)==VTH_MENU_NONE);
+    assert(vth_fuzzy_action(0,700,220)==VTH_MENU_NONE);
     puts("single floating translation button, gear, released old hit area, local settings targets PASS");return 0;
 }

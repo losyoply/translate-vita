@@ -38,6 +38,7 @@
 #include "../offline-db/broker_client.h"
 #ifdef VTH_PERSIST
 #include "hybrid_startup.h"
+#include "../offline-db/prefs_record.h"
 #endif
 #endif
 #endif
@@ -117,6 +118,7 @@ static unsigned hook_available,hook_has_line,hook_mode=VTH_AUTO,hook_request,hoo
 #ifdef VTH_PERSIST
 static uint32_t policy_generation;
 static unsigned startup_mode=VTH_AUTO,startup_fuzzy;
+static unsigned hook_fuzzy;
 static int startup_policy_rc;
 static unsigned prefs_status; /* 0 pending/default, 1 saved, 2 error */
 #endif
@@ -230,9 +232,33 @@ static void touch_action(unsigned who){
     }
 }
 /* The modal is fixed and uses explicit, generously sized touch targets. */
+#ifdef VTH_PERSIST
+#define VT_MENU_SHIFT 52
+#else
+#define VT_MENU_SHIFT 0
+#endif
 static void menu_action(int x,int y){
     if(vtc_inside(x,y,690,36,86,44)){menu=0;return;}
 #ifdef VTH_OFFLINE_TRIAL
+#ifdef VTH_PERSIST
+    unsigned fuzzy_action=vth_fuzzy_action(menu,x,y);
+    if(fuzzy_action){
+        if(sceKernelLockLwMutex(&panel_lock,1,0)>=0){
+            if(!startup_policy_rc&&__atomic_load_n(&hook_available,__ATOMIC_ACQUIRE)){
+                unsigned old=__atomic_load_n(&hook_fuzzy,__ATOMIC_ACQUIRE),next=vto_fuzzy_step(old,fuzzy_action==VTH_MENU_FUZZY_MINUS?-1:1);
+                if(next!=old){
+                    __atomic_store_n(&hook_fuzzy,next,__ATOMIC_RELEASE);settings_revision++;
+                    /* Cancel any old-threshold result; the Hook worker owns
+                     * SQLite and will retry the current dialogue itself. */
+                    vth_cancel(&hybrid,hybrid.pending[VTH_HOOK]);
+                    if(hybrid.dialogue&&(hybrid.mode==VTH_AUTO||hybrid.mode==VTH_MANUAL))__atomic_store_n(&hook_request,1,__ATOMIC_RELEASE);
+                }
+            }
+            sceKernelUnlockLwMutex(&panel_lock,1);
+        }
+        return;
+    }
+#endif
     unsigned action=vth_menu_action(menu,x,y);
     if(action==VTH_MENU_AUTO||action==VTH_MENU_QUERY){
         if(sceKernelLockLwMutex(&panel_lock,1,0)>=0){
@@ -256,13 +282,13 @@ static void menu_action(int x,int y){
     }
     if(vtc_inside(x,y,398,92,170,44)){use_region=0;settings_revision++;return;}
     if(vtc_inside(x,y,578,92,172,44)){menu=0;selecting=1;draft=layout;subtitle_hide();return;}
-    for(unsigned i=0;i<4;i++)if(vtc_inside(x,y,402+i*88,200,82,44)){
+    for(unsigned i=0;i<4;i++)if(vtc_inside(x,y,402+i*88,200+VT_MENU_SHIFT,82,44)){
         prefs.effort=i;settings_revision++;return;
     }
-    if(vtc_inside(x,y,548,254,90,48)&&prefs.font>16){prefs.font-=2;request_reflow();settings_revision++;return;}
-    if(vtc_inside(x,y,666,254,84,48)&&prefs.font<36){prefs.font+=2;request_reflow();settings_revision++;return;}
-    if(vtc_inside(x,y,548,310,202,44)){prefs.light=!prefs.light;settings_revision++;return;}
-    if(vtc_inside(x,y,218,364,532,44)){VtcPrefs p=PREF_DEFAULT;p.input=prefs.input;p.effort=prefs.effort;prefs=p;request_reflow();settings_revision++;}
+    if(vtc_inside(x,y,548,254+VT_MENU_SHIFT,90,48)&&prefs.font>16){prefs.font-=2;request_reflow();settings_revision++;return;}
+    if(vtc_inside(x,y,666,254+VT_MENU_SHIFT,84,48)&&prefs.font<36){prefs.font+=2;request_reflow();settings_revision++;return;}
+    if(vtc_inside(x,y,548,310+VT_MENU_SHIFT,202,44)){prefs.light=!prefs.light;settings_revision++;return;}
+    if(vtc_inside(x,y,218,364+VT_MENU_SHIFT,532,44)){VtcPrefs p=PREF_DEFAULT;p.input=prefs.input;p.effort=prefs.effort;prefs=p;request_reflow();settings_revision++;}
 }
 static void gesture_end(unsigned id,uint64_t stamp){
     if(gesture!=(int)id)return;
@@ -394,8 +420,8 @@ static void meter(const SceDisplayFrameBuf *f,unsigned x,unsigned y,unsigned val
     rect(f,x,y,100,8,0xff4b3e30u);rect(f,x,y,100*value/max,8,0xffc4b25eu);
 }
 static void draw_menu(const SceDisplayFrameBuf *f,VtcPrefs p,VtcLayout v,int region_active){
-    rect(f,196,22,600,444,0xff101b26u);
-    border(f,196,22,600,444,0xff73604au);
+    rect(f,196,22,600,444+VT_MENU_SHIFT,0xff101b26u);
+    border(f,196,22,600,444+VT_MENU_SHIFT,0xff73604au);
     label(f,218,45,label_settings,0xfff4f4f4u);
     tile(f,690,36,86,44,label_close,0xff86683au);
     tile(f,218,92,170,44,label_region_use,region_active&&layout_has_region(v)?0xff786022u:0xff493e32u);
@@ -409,31 +435,41 @@ static void draw_menu(const SceDisplayFrameBuf *f,VtcPrefs p,VtcLayout v,int reg
     label(f,218,174,sub,0xffd8c6a7u);
     tile(f,398,146,170,44,available&&hm==VTH_AUTO?label_hook_auto_on:label_hook_auto_off,available&&hm==VTH_AUTO?0xff42652au:0xff493e32u);
     tile(f,578,146,172,44,label_hook_translate,available&&has_line&&(hm==VTH_AUTO||hm==VTH_MANUAL)?0xff42652au:0xff555555u);
+#ifdef VTH_PERSIST
+    label(f,218,210,label_fuzzy,0xfff7f7f7u);
+    plus_minus(f,398,198,82,0);plus_minus(f,666,198,84,1);
+    unsigned fv=vto_fuzzy_threshold(__atomic_load_n(&hook_fuzzy,__ATOMIC_ACQUIRE));
+    uint32_t fc=available?0xffd8c6a7u:0xff999999u;
+    if(!fv)center_label(f,480,198,186,44,label_fuzzy_off,fc);
+    else {VtcLabel digits[]={label_hex0,label_hex1,label_hex2,label_hex3,label_hex4,label_hex5,label_hex6,label_hex7,label_hex8,label_hex9};unsigned x=550;
+        if(fv==100){label(f,x,213,digits[1],fc);x+=13;}
+        label(f,x,213,digits[(fv/10)%10],fc);label(f,x+13,213,digits[fv%10],fc);label(f,x+26,210,label_percent,fc);}
+#endif
 #else
     label(f,218,156,label_input,0xfff7f7f7u);
     center_label(f,420,146,330,44,label_image,0xfff7f7f7u);
 #endif
-    label(f,218,210,label_effort,0xfff7f7f7u);
+    label(f,218,210+VT_MENU_SHIFT,label_effort,0xfff7f7f7u);
     VtcLabel options[]={label_none,label_low,label_medium,label_high};
-    for(unsigned i=0;i<4;i++)tile(f,402+i*88,200,82,44,options[i],p.effort==i?0xff786022u:0xff493e32u);
-    label(f,218,266,label_font,0xfff7f7f7u);meter(f,420,277,p.font-16,20);
-    plus_minus(f,548,254,90,0);plus_minus(f,666,254,84,1);
-    label(f,218,320,label_theme,0xfff7f7f7u);
-    tile(f,548,310,202,44,p.light?label_light:label_dark,0xff493e32u);
-    tile(f,218,364,532,44,label_reset_short,0xff493e32u);
-    label(f,218,424,label_hint,0xffd8c6a7u);
+    for(unsigned i=0;i<4;i++)tile(f,402+i*88,200+VT_MENU_SHIFT,82,44,options[i],p.effort==i?0xff786022u:0xff493e32u);
+    label(f,218,266+VT_MENU_SHIFT,label_font,0xfff7f7f7u);meter(f,420,277+VT_MENU_SHIFT,p.font-16,20);
+    plus_minus(f,548,254+VT_MENU_SHIFT,90,0);plus_minus(f,666,254+VT_MENU_SHIFT,84,1);
+    label(f,218,320+VT_MENU_SHIFT,label_theme,0xfff7f7f7u);
+    tile(f,548,310+VT_MENU_SHIFT,202,44,p.light?label_light:label_dark,0xff493e32u);
+    tile(f,218,364+VT_MENU_SHIFT,532,44,label_reset_short,0xff493e32u);
+    label(f,218,424+VT_MENU_SHIFT,label_hint,0xffd8c6a7u);
 #ifdef VTH_PERSIST
     unsigned ps=__atomic_load_n(&prefs_status,__ATOMIC_ACQUIRE);
     VtcLabel pl=ps==2?label_prefs_failed:settings_revision!=settings_saved?label_prefs_pending:label_prefs_saved;
-    if(ps||settings_revision!=settings_saved)label(f,750-pl.w,446,pl,ps==2?0xffe5a064u:0xffd8c6a7u);
+    if(ps||settings_revision!=settings_saved)label(f,750-pl.w,446+VT_MENU_SHIFT,pl,ps==2?0xffe5a064u:0xffd8c6a7u);
 #endif
 #ifdef VTH_OFFLINE_TRIAL
     unsigned failure=__atomic_load_n(&hook_failure,__ATOMIC_ACQUIRE);
     if(failure){
         uint32_t d=__atomic_load_n(&hook_detail,__ATOMIC_ACQUIRE);
         VtcLabel hex[]={label_hex0,label_hex1,label_hex2,label_hex3,label_hex4,label_hex5,label_hex6,label_hex7,label_hex8,label_hex9,label_hexa,label_hexb,label_hexc,label_hexd,label_hexe,label_hexf};
-        label(f,218,446,label_hook_diag,0xfff7f7f7u);
-        for(unsigned i=0;i<8;i++)label(f,218+label_hook_diag.w+10+i*13,446,hex[(d>>(28-4*i))&15u],0xfff7f7f7u);
+        label(f,218,446+VT_MENU_SHIFT,label_hook_diag,0xfff7f7f7u);
+        for(unsigned i=0;i<8;i++)label(f,218+label_hook_diag.w+10+i*13,446+VT_MENU_SHIFT,hex[(d>>(28-4*i))&15u],0xfff7f7f7u);
     }
 #endif
 }
@@ -743,12 +779,12 @@ static int sync_local_prefs(int save){
     if(sceKernelLockLwMutex(&touch_lock,1,0)<0)return -1;
     if(gesture>=0||selecting){sceKernelUnlockLwMutex(&touch_lock,1);return -1;}
     revision=settings_revision;
-    if(save){const uint32_t values[]={layout.bx,layout.by,layout.x,layout.y,layout.w,layout.h,prefs.px,prefs.py,prefs.pw,prefs.ph,prefs.font,100,prefs.light,prefs.input,prefs.effort,(unsigned)!!use_region,__atomic_load_n(&hook_mode,__ATOMIC_ACQUIRE),policy_generation};memcpy(a,values,sizeof(a));}
+    if(save){const uint32_t values[]={layout.bx,layout.by,layout.x,layout.y,layout.w,layout.h,prefs.px,prefs.py,prefs.pw,prefs.ph,prefs.font,startup_policy_rc?100u:vtp_fuzzy_override(__atomic_load_n(&hook_fuzzy,__ATOMIC_ACQUIRE)),prefs.light,prefs.input,prefs.effort,(unsigned)!!use_region,__atomic_load_n(&hook_mode,__ATOMIC_ACQUIRE),policy_generation};memcpy(a,values,sizeof(a));}
     sceKernelUnlockLwMutex(&touch_lock,1);
     int rc=vtb_client_prefs(a,save);if(rc){__atomic_store_n(&prefs_status,rc==VTB_NO_SELECTION&&!save?0u:2u,__ATOMIC_RELEASE);return rc;}
     if(sceKernelLockLwMutex(&touch_lock,1,0)<0)return -1;
     if(save)settings_saved=revision;
-    else if(!settings_revision&&gesture<0&&!selecting){layout=(VtcLayout){a[0],a[1],a[2],a[3],a[4],a[5]};prefs=(VtcPrefs){a[6],a[7],a[8],a[9],a[10],a[11],a[12],a[13],a[14]};use_region=a[15];if(!startup_policy_rc&&a[17]==policy_generation&&startup_mode!=VTH_OFF&&a[16]!=VTH_OFF)startup_mode=a[16];}
+    else if(!settings_revision&&gesture<0&&!selecting){layout=(VtcLayout){a[0],a[1],a[2],a[3],a[4],a[5]};prefs=(VtcPrefs){a[6],a[7],a[8],a[9],a[10],a[11]&255u,a[12],a[13],a[14]};use_region=a[15];if(!startup_policy_rc){startup_fuzzy=vtp_effective_fuzzy(a,policy_generation,startup_fuzzy);if(a[17]==policy_generation&&startup_mode!=VTH_OFF&&a[16]!=VTH_OFF)startup_mode=a[16];}}
     __atomic_store_n(&prefs_status,1u,__ATOMIC_RELEASE);
     sceKernelUnlockLwMutex(&touch_lock,1);return 0;
 }
@@ -946,12 +982,21 @@ static int local_thread(SceSize args,void *argp){
     sceKernelUnlockLwMutex(&panel_lock,1);
     while(running&&vtc_fits(free_user(),0)){
         local_poll_line();VthTicket t={0};VtcPrefs p;
+#ifdef VTH_PERSIST
+        unsigned query_fuzzy=0;
+#endif
         if(local_snapshot(&p)&&sceKernelLockLwMutex(&panel_lock,1,0)>=0){
             int manual=__atomic_exchange_n(&hook_request,0,__ATOMIC_ACQ_REL)!=0;
             if(vth_skip_ready(&local_skip,(uint64_t)sceKernelGetSystemTimeWide(),manual))t=vth_hook_take(&hybrid,manual);
+#ifdef VTH_PERSIST
+            query_fuzzy=__atomic_load_n(&hook_fuzzy,__ATOMIC_ACQUIRE);
+#endif
             sceKernelUnlockLwMutex(&panel_lock,1);
         }
         if(t.id){
+#ifdef VTH_PERSIST
+            local_db.worker.fuzzy=query_fuzzy;
+#endif
             VthBitmap b;VthRenderReport rr;
             VthStatus status=vth_local_query(&local_db,t,local_line,local_line_len,p,vth_font_read,0,local_staging,sizeof(local_staging),&b,&rr);
             /* Drop a result if a newer captured line arrived while querying. */
@@ -1048,7 +1093,7 @@ static int thread_main(SceSize args,void *argp) {
     sceKernelDelayThread(1500000);
     int has_title=init_title()==0;
 #ifdef VTH_PERSIST
-    if(has_title){startup_policy_rc=vtb_client_policy_revision(&startup_mode,&startup_fuzzy,&policy_generation);sync_local_prefs(0);__atomic_store_n(&hook_mode,startup_mode,__ATOMIC_RELEASE);}
+    if(has_title){startup_policy_rc=vtb_client_policy_revision(&startup_mode,&startup_fuzzy,&policy_generation);sync_local_prefs(0);__atomic_store_n(&hook_mode,startup_mode,__ATOMIC_RELEASE);__atomic_store_n(&hook_fuzzy,vto_fuzzy_threshold(startup_fuzzy),__ATOMIC_RELEASE);}
 #endif
     int ui_rc=install_ui();report(ui_rc<0?43:44,ui_rc);
 #ifdef PSV_DESKTOP

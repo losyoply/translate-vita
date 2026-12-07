@@ -5,6 +5,7 @@
 #include "../offline-db/scoped_vfs.h"
 #include "../offline-db/selection_record.h"
 #include "../offline-db/policy_record.h"
+#include "../offline-db/prefs_record.h"
 #include "import_job.h"
 #include <stdio.h>
 #include <string.h>
@@ -70,7 +71,8 @@ static VtoPolicy policy_read(const char *path,int *absent){VtoPolicy p={0};unsig
     return vto_policy_parse(b,(size_t)n);
 }
 static int policy_slots(const char *root,const char *title,char *dir,char *a,char *b,VtoPolicy *x,VtoPolicy *y){if(!parent(dir,root,title)||!join(a,dir,"policy.a")||!join(b,dir,"policy.b"))return 0;int m,n;*x=policy_read(a,&m);*y=policy_read(b,&n);return x->valid||y->valid||(m&&n);}
-int vou_policy_get(const char *root,const char *title,unsigned *mode,unsigned *fuzzy){char dir[CAP],a[CAP],b[CAP];VtoPolicy x,y;if(!mode||!fuzzy||!policy_slots(root,title,dir,a,b,&x,&y))return 0;VtoPolicy p=vto_policy_latest(x,y);*mode=p.valid?p.mode:1;*fuzzy=p.valid?p.fuzzy:0;return 1;}
+static VtpRecord read_prefs(const char *dir,const char *name){char path[CAP];VtpRecord p={0};if(!join(path,dir,name))return p;unsigned char b[VTP_BYTES+1];FILE *f=fopen(path,"rb");if(!f)return p;size_t n=fread(b,1,sizeof(b),f);int ok=!ferror(f);fclose(f);return ok?vtp_parse(b,n):p;}
+int vou_policy_get(const char *root,const char *title,unsigned *mode,unsigned *fuzzy){char dir[CAP],a[CAP],b[CAP];VtoPolicy x,y;if(!mode||!fuzzy||!policy_slots(root,title,dir,a,b,&x,&y))return 0;VtoPolicy p=vto_policy_latest(x,y);*mode=p.valid?p.mode:1;*fuzzy=p.valid?p.fuzzy:0;VtpRecord prefs=vtp_latest(read_prefs(dir,"prefs.a"),read_prefs(dir,"prefs.b"));if(prefs.valid)*fuzzy=vtp_effective_fuzzy(prefs.fields,p.gen,*fuzzy);return 1;}
 int vou_policy_set(const char *root,const char *title,unsigned mode,unsigned fuzzy){char dir[CAP],a[CAP],b[CAP];VtoPolicy x,y;if(mode>3||!vto_fuzzy_setting_valid(fuzzy)||!vou_make_dirs(root)||!policy_slots(root,title,dir,a,b,&x,&y))return 0;VtoPolicy p=vto_policy_latest(x,y);if(p.gen==UINT32_MAX)return 0;
 #ifdef VTO_VITA
     SceIoStat st;int rc=sceIoGetstat(dir,&st);if(rc==(int)0x80010002){if(sceIoMkdir(dir,0777)<0)return 0;}else if(rc<0||!SCE_S_ISDIR(st.st_mode))return 0;

@@ -3,6 +3,7 @@
 #include "catalog.h"
 #include "import_job.h"
 #include "../offline-db/index.h"
+#include "../offline-db/prefs_record.h"
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -30,6 +31,12 @@ int main(void){
     assert(vou_policy_get(root,"PCSG00001",&mode,&fuzzy)&&mode==1&&!fuzzy);
     snprintf(p,sizeof(p),"%s/index/PCSG01157/policy.b",root);put(p,"torn");assert(vou_policy_get(root,"PCSG01157",&mode,&fuzzy)&&mode==0&&!fuzzy);
     assert(vou_policy_set(root,"PCSG01157",1,80));assert(vou_policy_get(root,"PCSG01157",&mode,&fuzzy)&&mode==1&&fuzzy==80);assert(!vou_policy_set(root,"PCSG01157",1,49)&&!vou_policy_set(root,"PCSG01157",1,101));
+    uint32_t fields[VTP_FIELDS]={880,16,10,20,800,160,48,380,864,144,26,100,0,1,1,0,1,2};
+    unsigned char bytes[VTP_BYTES];fields[11]=vtp_fuzzy_override(65);assert(vtp_encode(bytes,1,fields));
+    snprintf(p,sizeof(p),"%s/index/PCSG01157/prefs.a",root);FILE *fp=fopen(p,"wb");assert(fp&&fwrite(bytes,1,sizeof(bytes),fp)==sizeof(bytes)&&!fclose(fp));
+    assert(vou_policy_get(root,"PCSG01157",&mode,&fuzzy)&&fuzzy==65);
+    assert(vou_policy_set(root,"PCSG01157",1,90));assert(vou_policy_get(root,"PCSG01157",&mode,&fuzzy)&&fuzzy==90);
+    assert(!unlink(p));
     assert(!vou_policy_set(root,"../evil!!",1,0)&&!vou_policy_set(root,"PCSG01157",9,0));
     const char *files[]={"import/a.json","import/b.json","index/PCSG01157/selection.a","index/PCSG01157/selection.b","index/PCSG01157/policy.a","index/PCSG01157/policy.b","index/PCSG01157/p0000000000000001/index.sqlite","index/PCSG01157/p0000000000000002/index.sqlite","index/PCSG00001/p0000000000000003/index.sqlite"};
     for(unsigned i=0;i<sizeof(files)/sizeof(files[0]);i++){snprintf(p,sizeof(p),"%s/%s",root,files[i]);assert(!unlink(p));}

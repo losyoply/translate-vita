@@ -46,5 +46,12 @@ int main(void){VtbPrefsRequest q={{VTB_ABI,VTB_PREFS_GET,0,0,0},{880,16,10,20,80
     open_error=1;assert(run(&q,"PCSG01157",VTB_PREFS_SET)==VTB_IO&&write_count==before);open_error=0;
     assert(run(&q,"PCSG01157",VTB_PREFS_SET)==0&&sizes[0]==VTP_BYTES&&write_count==before+1);
     assert(run(&q,"PCSG01157",VTB_PREFS_GET)==0&&vtp_parse(r.data,r.length).valid);
+    assert(vtp_effective_fuzzy(q.fields,7,85)==85); /* legacy record */
+    q.fields[11]=vtp_fuzzy_override(75);assert(run(&q,"PCSG01157",VTB_PREFS_SET)==0);
+    assert(run(&q,"PCSG01157",VTB_PREFS_GET)==0);v=vtp_parse(r.data,r.length);
+    assert(v.valid&&vtp_effective_fuzzy(v.fields,7,85)==75&&vtp_effective_fuzzy(v.fields,8,90)==90);
+    q.fields[11]=vtp_fuzzy_override(0);assert(run(&q,"PCSG01157",VTB_PREFS_SET)==0);
+    assert(run(&q,"PCSG01157",VTB_PREFS_GET)==0);v=vtp_parse(r.data,r.length);assert(v.valid&&vtp_effective_fuzzy(v.fields,7,85)==0);
+    q.fields[11]=100u|(49u<<8);assert(run(&q,"PCSG01157",VTB_PREFS_SET)==VTB_INVALID);
     test_write_sequence();
     puts("offline prefs: first creation, empty recovery, guarded sync, I/O failure, roundtrip, torn write, title isolation and validation PASS");return 0;}
