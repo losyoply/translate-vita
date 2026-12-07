@@ -9,6 +9,7 @@
 #define VT_CALL_PROOF 3u
 typedef struct {uint32_t key,seq,proof[VT_CALL_PROOF];unsigned count;} VtCallEvidence;
 typedef struct {VtCallEvidence slot[VT_CALL_SLOTS];uint32_t selected;} VtCallLearning;
+typedef struct {uint32_t key,seq,hash;unsigned qualified;} VtCallCandidate;
 static inline int vt_call_new(VtCallEvidence *e,uint32_t key,uint32_t seq){
     if(!key||!seq)return 0;
     if(e->key!=key){*e=(VtCallEvidence){0};e->key=key;}
@@ -30,6 +31,22 @@ static inline uint32_t vt_call_choose(VtCallLearning *l){
     }
     if(best==VT_CALL_PROOF&&ties==1)l->selected=key;
     return l->selected;
+}
+/* Fresh exact hits only. A previously qualified alternate may take over
+ * when the preferred caller has no new exact hit. Equivalent text from
+ * two callers is not ambiguous; conflicting alternate texts are. */
+static inline int vt_call_pick(const VtCallCandidate *c,unsigned count,uint32_t preferred,uint32_t seen){
+    int best=-1,primary=-1,conflict=0;
+    for(unsigned i=0;i<count;i++){
+        if(!c[i].qualified||!c[i].key||!c[i].seq||!c[i].hash||
+           (seen&&(int32_t)(c[i].seq-seen)<=0))continue;
+        if(c[i].key==preferred){primary=(int)i;continue;}
+        if(best<0)best=(int)i;
+        else if(c[i].hash!=c[best].hash)conflict=1;
+        else if((int32_t)(c[i].seq-c[best].seq)>0)best=(int)i;
+    }
+    if(primary>=0)return primary;
+    return conflict?-1:best;
 }
 static inline int vt_call_latest(VjoStreamSlot *slots,unsigned count,uint32_t base,
                                  uint32_t caller,uint32_t seen,VjoStreamSnap *out){

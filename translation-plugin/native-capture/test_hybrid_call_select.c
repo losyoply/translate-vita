@@ -25,6 +25,16 @@ int main(void){
     assert(vt_call_new(&learn.slot[1],0x301,5)&&!learn.slot[1].count);
     assert(vt_call_choose(&learn)==0x101);
     puts("CALL learning: distinct hits, duplicates, ties, replacement PASS");
+    VtCallCandidate c[3]={{0x101,10,100,1},{0x201,11,200,1},{0x301,12,300,0}};
+    assert(vt_call_pick(c,3,0x101,9)==0);
+    assert(vt_call_pick(c,3,0x101,10)==1); /* alternate after primary stalls */
+    assert(vt_call_pick(c,3,0x201,11)==-1); /* unqualified menu */
+    assert(vt_call_pick(c,3,0,9)==-1); /* conflicting exact texts */
+    c[1].hash=100;
+    assert(vt_call_pick(c,3,0,9)==1); /* equivalent caller text */
+    c[1].seq=1;c[0].seq=UINT32_MAX;
+    assert(vt_call_pick(c,3,0x101,UINT32_MAX)==1);
+    puts("CALL switching: stalled primary, unqualified alternate, conflicts, equivalent text and wrap PASS");
     for(unsigned i=0;i<12;i++)slots[i].kind=VT_CALL_KIND;
     VjoStreamSnap s={0};
     assert(!vt_call_latest(slots,12,base,caller,0,&s));

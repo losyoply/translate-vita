@@ -39,6 +39,7 @@ static unsigned call_count;
 static uint32_t call_base,call_size;
 static unsigned call_mode;
 static VtCallLearning learning;
+static VjoStreamSnap call_pending[CALL_SLOTS];
 static void call_hit(const void *ptr,size_t written,int mem,uint32_t caller){
     const uint8_t *p=ptr;
     if(!__atomic_load_n(&live,__ATOMIC_ACQUIRE)||!p||written<4||
@@ -89,36 +90,37 @@ static size_t call_decode(const VjoStreamSnap *s,char *out,size_t cap){
 size_t vth_call_poll(char *out,size_t cap,VthCallMatch match,void *ctx){
     if(!out||cap<VTH_CAPTURE_CAP||!match||!vth_call_active()||
        !__atomic_load_n(&live,__ATOMIC_ACQUIRE))return 0;
-    VjoStreamSnap s;
-    if(!learning.selected){
-        for(unsigned i=0;i<CALL_SLOTS;i++){
-            if(!vjo_stream_read(&call_slots[i],i+1,call_base,&s)||s.kind!=VT_CALL_KIND||
-               !vt_call_new(&learning.slot[i],s.key,s.seq))continue;
-            size_t n=call_decode(&s,out,cap);
-            if(n&&match(ctx,out,n)){
-                uint32_t h=2166136261u;for(size_t j=0;j<n;j++)h=(h^(uint8_t)out[j])*16777619u;
-                vt_call_prove(&learning.slot[i],h);
-            }
-        }
-        uint32_t key=vt_call_choose(&learning);
-        if(!key)return 0;
-        /* Reuse Rubi's keep operation under its stream lock. Never pin
-         * a different caller if the slot was replaced after the scan. */
-        int pinned=0;
-        for(unsigned i=0;i<CALL_SLOTS;i++){
-            VjoStreamSlot *p=&call_slots[i];
-            if(!vjo_stream_try_lock(p))continue;
-            int same=p->key==call_base+key;
-            if(same)vjo_stream_keep(p);
-            vjo_stream_unlock(p);
-            if(same){pinned=1;break;}
-        }
-        if(!pinned){learning.selected=0;return 0;}
+    VtCallCandidate candidates[CALL_SLOTS]={0};
+    for(unsigned i=0;i<CALL_SLOTS;i++){
+        VjoStreamSnap *s=&call_pending[i];
+        if(!vjo_stream_read(&call_slots[i],i+1,call_base,s)||s->kind!=VT_CALL_KIND||
+           !vt_call_new(&learning.slot[i],s->key,s->seq))continue;
+        size_t n=call_decode(s,out,cap);
+        if(!n||!match(ctx,out,n))continue;
+        uint32_t h=2166136261u;for(size_t j=0;j<n;j++)h=(h^(uint8_t)out[j])*16777619u;
+        if(!h)h=1;
+        vt_call_prove(&learning.slot[i],h);
+        candidates[i]=(VtCallCandidate){s->key,s->seq,h,learning.slot[i].count>=VT_CALL_PROOF};
     }
-    if(!vt_call_latest(call_slots,CALL_SLOTS,call_base,learning.selected,seen,&s))return 0;
-    seen=s.seq;
-    size_t n=call_decode(&s,out,cap);
-    return n&&match(ctx,out,n)?n:0;
+    int picked=vt_call_pick(candidates,CALL_SLOTS,learning.selected,seen);
+    if(picked<0)return 0;
+    VjoStreamSnap *s=&call_pending[picked];
+    /* Keep at most one caller, without freezing discovery of the others. */
+    if(learning.selected!=s->key){
+        VjoStreamSlot *p=&call_slots[picked];
+        if(vjo_stream_try_lock(p)){
+            int same=p->key==call_base+s->key;
+            if(same){
+                vjo_stream_keep(p);
+                for(unsigned i=0;i<CALL_SLOTS;i++)if(i!=(unsigned)picked)
+                    __atomic_store_n(&call_slots[i].kept,0u,__ATOMIC_RELEASE);
+                learning.selected=s->key;
+            }
+            vjo_stream_unlock(p);
+        }
+    }
+    seen=s->seq;
+    return call_decode(s,out,cap);
 }
 extern void vjo_hooks_observer_0(void),vjo_hooks_observer_1(void),vjo_hooks_observer_2(void),vjo_hooks_observer_3(void),vjo_hooks_observer_4(void),vjo_hooks_observer_5(void),vjo_hooks_observer_6(void),vjo_hooks_observer_7(void);
 static void (*const observers[SITES])(void)={vjo_hooks_observer_0,vjo_hooks_observer_1,vjo_hooks_observer_2,vjo_hooks_observer_3,vjo_hooks_observer_4,vjo_hooks_observer_5,vjo_hooks_observer_6,vjo_hooks_observer_7};
