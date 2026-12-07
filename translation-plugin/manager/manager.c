@@ -253,7 +253,8 @@ static int leftover(const char *p){
 }
 #ifdef VTC_RELEASE_RC
 /* Each new release uses immutable, content-versioned destinations. Verify
- * the complete payload before switching taiHEN; leave old binaries intact. */
+ * the complete payload before switching taiHEN. Preserve old binaries
+ * until a later refresh confirms the matching running broker. */
 static const char *const rc_src[]={"app0:rc/plugin.suprx","app0:rc/broker.skprx"};
 static const char *rc_dst[]={VTC_PLUGIN,VT_RC_CORE};
 #ifdef VTC_RELEASE_PRE2
@@ -404,36 +405,68 @@ static int rc_running_release(void){
         reply.length==VTB_RELEASE_DIGEST_BYTES&&sizeof(expected)==VTB_RELEASE_DIGEST_BYTES+1&&
         !memcmp(reply.data,expected,VTB_RELEASE_DIGEST_BYTES);
 }
-static int rc_cleanup_config(const char *path,char *buf,size_t *n){
-    *n=0;int st=stat_path(path);if(st==ENOENT_VITA)return 1;
-    return st>=0&&config_kind(path)==1&&read_file(path,buf,VTC_CONFIG_MAX,n)==0&&!memchr(buf,0,*n);
+static int rc_cleanup_config(const char *path,int kind,int active,char *buf,size_t *n){
+    *n=0;if(!vt_cleanup_config_kind_ok(kind,active))return 0;
+    if(kind==0)return 1;
+    return read_file(path,buf,VTC_CONFIG_MAX,n)==0&&!memchr(buf,0,*n);
+}
+static int rc_cleanup_snapshot(size_t *an,size_t *bn){
+    int ux=config_kind("ux0:tai/config.txt"),ur=config_kind("ur0:tai/config.txt");
+    int active_ux=!strcmp(config,"ux0:tai/config.txt");
+    if(leftover("ux0:tai/config.txt")||leftover("ur0:tai/config.txt")||
+       !vt_cleanup_active_ok(ux,ur,active_ux)||
+       !rc_cleanup_config("ux0:tai/config.txt",ux,active_ux,rc_plan,an)||
+       !rc_cleanup_config("ur0:tai/config.txt",ur,!active_ux,verify,bn))return 0;
+    const char *active=active_ux?rc_plan:verify;
+    size_t active_n=active_ux?*an:*bn;
+    return active_n==original_len&&!memcmp(active,original,active_n);
 }
 static void rc_cleanup_old(void){
-    if(reboot_needed||setup_pending||!rc_running_release())return;
+    if(reboot_needed||setup_pending)return;
+    if(!rc_running_release()){
+        snprintf(io_detail,sizeof(io_detail),"舊檔清理：等待核心確認");return;
+    }
+    size_t an=0,bn=0;
+    if(!rc_cleanup_snapshot(&an,&bn)){
+        snprintf(io_detail,sizeof(io_detail),"舊檔清理：設定未確認");return;
+    }
     const char *roots[]={"ux0:data","ur0:tai"};
-    /* Re-read both configs before each deletion, fail closed on I/O errors. */
+    /* Never mutate a directory while iterating it. Bound memory and work;
+     * a later refresh may safely collect the next batch if necessary. */
+    static char paths[128][128];
+    unsigned removed=0,failed=0,more=0;
     for(unsigned r=0;r<2;r++){
-        SceUID d=sceIoDopen(roots[r]);if(d<0)continue;
-        SceIoDirent e;
-        while(memset(&e,0,sizeof(e)),sceIoDread(d,&e)>0){
+        SceUID d=sceIoDopen(roots[r]);if(d<0){failed++;continue;}
+        SceIoDirent e;unsigned count=0;int rc;
+        while(memset(&e,0,sizeof(e)),(rc=sceIoDread(d,&e))>0){
             char path[128];
             int len=snprintf(path,sizeof(path),"%s/%s",roots[r],e.d_name);
             if(len<0||(size_t)len>=sizeof(path)||!vt_cleanup_owned(path))continue;
-            size_t an=0,bn=0;
-            if(leftover("ux0:tai/config.txt")||leftover("ur0:tai/config.txt")||
-               !rc_cleanup_config("ux0:tai/config.txt",rc_plan,&an)||
-               !rc_cleanup_config("ur0:tai/config.txt",verify,&bn))break;
-            const char *active=!strcmp(config,"ux0:tai/config.txt")?rc_plan:verify;
-            size_t active_n=!strcmp(config,"ux0:tai/config.txt")?an:bn;
-            if(active_n!=original_len||memcmp(active,original,active_n))break;
             if(!vt_cleanup_eligible(path,rc_plan,an,verify,bn,1))continue;
-            SceIoStat st;if(sceIoGetstat(path,&st)<0||!SCE_S_ISREG(st.st_mode))continue;
-            char magic[4];int fd=sceIoOpen(path,SCE_O_RDONLY,0);if(fd<0)continue;
-            int n=sceIoRead(fd,magic,sizeof(magic));int closed=sceIoClose(fd);
-            if(n==4&&closed>=0&&!memcmp(magic,"SCE\0",4))sceIoRemove(path);
+            if(count>=sizeof(paths)/sizeof(*paths)){more=1;break;}
+            memcpy(paths[count++],path,(size_t)len+1);
         }
-        sceIoDclose(d);
+        int closed=sceIoDclose(d);
+        if(rc<0||closed<0){failed++;continue;}
+        for(unsigned i=0;i<count;i++){
+            const char *path=paths[i];
+            /* Re-read both configs before each deletion, including priority
+             * changes; fail closed if either config cannot be classified. */
+            if(!rc_cleanup_snapshot(&an,&bn)){
+                snprintf(io_detail,sizeof(io_detail),"已清理%u，設定變更",removed);return;
+            }
+            if(!vt_cleanup_eligible(path,rc_plan,an,verify,bn,1))continue;
+            SceIoStat st;int sr=sceIoGetstat(path,&st);
+            if(sr==ENOENT_VITA)continue;
+            if(sr<0||!SCE_S_ISREG(st.st_mode)){failed++;continue;}
+            char magic[4];int fd=sceIoOpen(path,SCE_O_RDONLY,0);if(fd<0){failed++;continue;}
+            int n=sceIoRead(fd,magic,sizeof(magic));int closed=sceIoClose(fd);
+            if(n!=4||closed<0||memcmp(magic,"SCE\0",4)){failed++;continue;}
+            if(sceIoRemove(path)>=0&&stat_path(path)==ENOENT_VITA)removed++;else failed++;
+        }
     }
+    if(failed||more)snprintf(io_detail,sizeof(io_detail),"清理%u，待重掃%u%s",removed,failed,more?"+":"");
+    else snprintf(io_detail,sizeof(io_detail),"舊檔清理：%u 檔",removed);
 }
 #endif
 #endif
