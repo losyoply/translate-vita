@@ -2,12 +2,12 @@ name: Integrated desktop test release
 on:
   workflow_dispatch:
   push:
-    tags: ['v1.0.0-pre4-test-*', 'v1.0.0-beta3-test-*', 'v1.0.0-beta4-test-*']
+    tags: ['v1.0.0-pre4-test-*', 'v1.0.0-beta3-test-*', 'v1.0.0-beta4-test-*', 'v1.0.0-beta5-test-*']
 permissions:
   contents: read
 jobs:
   package:
-    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v1.0.0-pre4-test-') || startsWith(github.ref, 'refs/tags/v1.0.0-beta3-test-') || startsWith(github.ref, 'refs/tags/v1.0.0-beta4-test-')
+    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v1.0.0-pre4-test-') || startsWith(github.ref, 'refs/tags/v1.0.0-beta3-test-') || startsWith(github.ref, 'refs/tags/v1.0.0-beta4-test-') || startsWith(github.ref, 'refs/tags/v1.0.0-beta5-test-')
     strategy:
       fail-fast: false
       matrix:
@@ -90,6 +90,9 @@ jobs:
           mkdir -p release-output
           ditto -c -k --sequesterRsrc --keepParent dist/VitaTranslate.app release-output/VitaTranslate-macOS-arm64.zip
           unzip -tq release-output/VitaTranslate-macOS-arm64.zip
+          if [[ "$GITHUB_REF_NAME" == v1.0.0-beta5-test-* ]]; then
+            cp desktop-assets/VitaTranslate.vpk release-output/VitaTranslate.vpk
+          fi
       - name: Package Windows
         if: runner.os == 'Windows'
         working-directory: app
@@ -106,7 +109,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: VitaTranslate-${{ matrix.platform }}
-          path: app/release-output/*.zip
+          path: |
+            app/release-output/*.zip
+            app/release-output/*.vpk
           if-no-files-found: error
   release:
     needs: package
@@ -129,6 +134,12 @@ jobs:
           test -s VitaTranslate-Windows-x64.zip
           sha256sum *.zip > SHA256SUMS.txt
           short="${GITHUB_SHA:0:7}"
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" = "v1.0.0-beta5-test-${short}" ]; then
+            test -s VitaTranslate.vpk
+            sha256sum *.zip VitaTranslate.vpk > SHA256SUMS.txt
+            gh release create "$GITHUB_REF_NAME" *.zip VitaTranslate.vpk SHA256SUMS.txt --verify-tag --prerelease --title "Vita Translate v1.0.0 Beta 5 — Rubi CALL 備援與自動升級" --notes "測試版：原生 Hook 無法安裝時嘗試 Rubi CALL streams，透過多次不同的索引精確／正規化命中選擇來源，不寫死個別遊戲位址。CALL 備援暫停模糊匹配。已有 v11 配對可直接使用通用 VPK 覆蓋安裝；首次 AI 配對使用桌面匯出。開啟管理器套用、重開機後再次開啟管理器，確認新版核心已運行才嘗試移除兩份設定均未引用的舊版專案二進位檔。翻譯包、索引、配對、設定備份及其他插件保留。主機測試及交叉編譯通過；CALL 字幕、覆蓋升級及自動清理尚待實機驗證。"
+            exit 0
+          fi
           if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" = "v1.0.0-beta4-test-${short}" ]; then
             gh release create "$GITHUB_REF_NAME" *.zip SHA256SUMS.txt --verify-tag --prerelease --title "Vita Translate v1.0.0 Beta 4 — 遊戲內即時模糊匹配設定" --notes "遊戲內齒輪新增模糊匹配相似度（關／50–100%，首次按＋為85%），立即套用並重新查詢目前台詞，每款遊戲自動保存。沿用 Beta 3 自動升級：重新匯出 VPK，直接覆蓋安裝，開啟管理器套用後重開機；不需清理舊核心或重建索引。主機測試和編譯通過，實機 UI、即時查詢及升級尚待驗證。新版偏好紀錄向下讀取相容，但舊版無法讀取新版模糊匹配覆寫紀錄，降級前請保留舊 prefs 備份。"
             exit 0

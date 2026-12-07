@@ -25,6 +25,11 @@
 #include "../offline-manager/rule_store.h"
 #include "../offline-manager/offline_ui.h"
 #include <bearssl.h>
+#ifdef VTB_RELEASE_DIGEST
+#include "release_cleanup.h"
+#include "../offline-db/broker_protocol.h"
+#include "vjo_import.h"
+#endif
 #endif
 #ifdef VOU_INTEGRATED
 #include "../offline-manager/integrated_view.h"
@@ -386,6 +391,51 @@ static int rc_deploy(void){
     return vou_rule_install_builtin(VOU_ROOT,"app0:hooks/profiles.vjhp")&&rc_payload_state()==1;
 }
 static int rc_render(size_t *n,int *boot){size_t m=0;if(config_render_for(original,original_len,games,count,rc_plan,sizeof(rc_plan),&m,rc_dst[0])<0)return -1;return rc_kernel_render(rc_plan,m,output,sizeof(output),n,boot);}
+#ifdef VTB_RELEASE_DIGEST
+/* A manager reopen is not proof of a reboot. Require the matching running
+ * broker and both config files before removing any superseded payload. */
+static int rc_running_release(void){
+    static VtbReply reply;
+    static const char expected[]=VTB_RELEASE_DIGEST;
+    VtbRequest q={VTB_ABI,VTB_RELEASE_STATUS,0,0,0};
+    if(!VJO_IMPORT_READY(vtoBrokerCall))return 0;
+    memset(&reply,0,sizeof(reply));
+    return vtoBrokerCall(&q,&reply)==0&&reply.abi==VTB_ABI&&reply.status==0&&
+        reply.length==VTB_RELEASE_DIGEST_BYTES&&sizeof(expected)==VTB_RELEASE_DIGEST_BYTES+1&&
+        !memcmp(reply.data,expected,VTB_RELEASE_DIGEST_BYTES);
+}
+static int rc_cleanup_config(const char *path,char *buf,size_t *n){
+    *n=0;int st=stat_path(path);if(st==ENOENT_VITA)return 1;
+    return st>=0&&config_kind(path)==1&&read_file(path,buf,VTC_CONFIG_MAX,n)==0&&!memchr(buf,0,*n);
+}
+static void rc_cleanup_old(void){
+    if(reboot_needed||setup_pending||!rc_running_release())return;
+    const char *roots[]={"ux0:data","ur0:tai"};
+    /* Re-read both configs before each deletion, fail closed on I/O errors. */
+    for(unsigned r=0;r<2;r++){
+        SceUID d=sceIoDopen(roots[r]);if(d<0)continue;
+        SceIoDirent e;
+        while(memset(&e,0,sizeof(e)),sceIoDread(d,&e)>0){
+            char path[128];
+            int len=snprintf(path,sizeof(path),"%s/%s",roots[r],e.d_name);
+            if(len<0||(size_t)len>=sizeof(path)||!vt_cleanup_owned(path))continue;
+            size_t an=0,bn=0;
+            if(leftover("ux0:tai/config.txt")||leftover("ur0:tai/config.txt")||
+               !rc_cleanup_config("ux0:tai/config.txt",rc_plan,&an)||
+               !rc_cleanup_config("ur0:tai/config.txt",verify,&bn))break;
+            const char *active=!strcmp(config,"ux0:tai/config.txt")?rc_plan:verify;
+            size_t active_n=!strcmp(config,"ux0:tai/config.txt")?an:bn;
+            if(active_n!=original_len||memcmp(active,original,active_n))break;
+            if(!vt_cleanup_eligible(path,rc_plan,an,verify,bn,1))continue;
+            SceIoStat st;if(sceIoGetstat(path,&st)<0||!SCE_S_ISREG(st.st_mode))continue;
+            char magic[4];int fd=sceIoOpen(path,SCE_O_RDONLY,0);if(fd<0)continue;
+            int n=sceIoRead(fd,magic,sizeof(magic));int closed=sceIoClose(fd);
+            if(n==4&&closed>=0&&!memcmp(magic,"SCE\0",4))sceIoRemove(path);
+        }
+        sceIoDclose(d);
+    }
+}
+#endif
 #endif
 #if defined(PSV_DESKTOP) && !defined(VTC_INTEGRATED_PREVIEW)
 /* Personalized VPK payload. Stage and verify every changed file before replacing
@@ -467,6 +517,9 @@ static void refresh(void){
     setup_pending=!p||n!=original_len||memcmp(output,original,n);can_write=1;dirty=setup_pending;
     status=reboot_needed?&ml_rc_restart:setup_pending?&ml_rc_setup:&ml_st_ready;
     if(setup_pending&&!reboot_needed)confirm=1;
+#ifdef VTB_RELEASE_DIGEST
+    if(!setup_pending&&!reboot_needed)rc_cleanup_old();
+#endif
     return;
 #endif
 #if defined(VTC_INTEGRATED_PREVIEW) && !defined(VTC_TRIAL_CONFIG_EDIT)

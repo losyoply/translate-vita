@@ -7,6 +7,13 @@
 #define VTH_CAPTURE_CAP 1537u
 enum {VTH_SITE_OFF=0,VTH_SITE_ACTIVE=1,VTH_SITE_UNSUPPORTED=-1,VTH_SITE_PIN=-2,VTH_SITE_INSTALL=-3,VTH_SITE_BUSY=-4};
 int vth_site_open(const char *title);
+#ifdef VTH_GENERIC_HOOKS
+/* Experimental Rubi CALL fallback. Worker supplies a read-only exact
+ * candidate matcher; no SQLite or renderer in the capture callbacks. */
+typedef int (*VthCallMatch)(void *,const char *,size_t);
+int vth_call_active(void);
+size_t vth_call_poll(char *,size_t,VthCallMatch,void *);
+#endif
 size_t vth_site_poll(char *out,size_t cap);
 /* Disable observation first. Failed close retains residency and must be
  * retried only by the owner after callbacks quiesce. */

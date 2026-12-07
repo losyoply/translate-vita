@@ -17,6 +17,12 @@ BEAR="${BEARSSL_DIR:?}"
 SQL="${SQLITE_SOURCE:?}"
 OBJ="${SQLITE_MANAGER_OBJECT:?}"
 catalog_flags=(); catalog_assets=(); catalog_src=()
+broker_link=()
+if [[ -n "${VT_RELEASE_DIGEST:-}" ]]; then
+  [[ "$VT_RELEASE_DIGEST" =~ ^[0-9a-f]{64}$ ]]
+  catalog_flags+=("-DVTB_RELEASE_DIGEST=\"$VT_RELEASE_DIGEST\"" -I"${RUBI_SOURCE:?}/include")
+  broker_link=(-L"${BROKER_STUBS:?}" -lVitaTranslateOfflineBroker_stub_weak)
+fi
 if [[ "${VT_TRIAL_CONFIG_EDIT:-0}" == 1 ]]; then
   catalog_flags+=(-DVTC_TRIAL_CONFIG_EDIT)
 fi
@@ -48,7 +54,7 @@ if [[ -n "${VT_HOOK_CATALOG_DIR:-}" ]]; then
 fi
 arm-vita-eabi-gcc -std=gnu11 -Os -Wall -Wextra -Werror -DPSV_DESKTOP=1 -DVOU_INTEGRATED -DVTC_INTEGRATED_PREVIEW -DVTO_VITA -DVTO_EMBEDDED_SQLITE "${catalog_flags[@]}" -ffunction-sections -fdata-sections -I"$OUT/build" -I"$BEAR/inc" -I"$SQL" \
   -Wl,-q,-z,nocopyreloc,--gc-sections -o "$OUT/manager.elf" "$HERE/manager.c" "$HERE/admin_client.c" "$OFF/main.c" "$OFF/import_job.c" "$OFF/catalog.c" "${catalog_src[@]}" "$DB/index.c" "$DB/import.c" "$DB/utf8.c" "$DB/scoped_vfs.c" "$OBJ" "$BEAR/build/libbearssl.a" \
-  -lSceDisplay_stub -lSceCtrl_stub -lSceTouch_stub -lSceIofilemgr_stub -lSceSysmem_stub -lSceLibKernel_stub -lSceKernelThreadMgr_stub -lScePgf_stub -lSceSysmodule_stub -lSceProcessmgr_stub -lSceNet_stub -lSceAppUtil_stub -ltaihen_stub -lm
+  -lSceDisplay_stub -lSceCtrl_stub -lSceTouch_stub -lSceIofilemgr_stub -lSceSysmem_stub -lSceLibKernel_stub -lSceKernelThreadMgr_stub -lScePgf_stub -lSceSysmodule_stub -lSceProcessmgr_stub -lSceNet_stub -lSceAppUtil_stub -ltaihen_stub "${broker_link[@]}" -lm
 vita-elf-create "$OUT/manager.elf" "$OUT/manager.velf"
 vita-make-fself -c "$OUT/manager.velf" "$OUT/eboot.bin"
 if [[ "${VT_RELEASE_RC:-0}" == 1 ]]; then
@@ -56,6 +62,7 @@ if [[ "${VT_RELEASE_RC:-0}" == 1 ]]; then
   if [[ "${VT_RELEASE_PRE1:-0}" == 1 ]]; then ver=01.01; name=VitaTranslate-Pre1.vpk; fi
   if [[ "${VT_RELEASE_PRE2:-0}" == 1 ]]; then ver=01.02; name=VitaTranslate-Pre2.vpk; fi
   if [[ "${VT_RELEASE_PRE3:-0}" == 1 ]]; then ver=01.03; name=VitaTranslate-Pre3.vpk; fi
+  if [[ "${VT_RELEASE_BETA5:-0}" == 1 ]]; then ver=01.04; name=VitaTranslate-Beta5.vpk; fi
   vita-mksfoex -s TITLE_ID=VTTR00001 -s APP_VER="$ver" 'Vita Translate' "$OUT/param.sfo"
   vita-pack-vpk -s "$OUT/param.sfo" -b "$OUT/eboot.bin" -a "$OUT/build/icon0.png=sce_sys/icon0.png" "${catalog_assets[@]}" -a "$VT_RC_PLUGIN=rc/plugin.suprx" -a "$VT_RC_BROKER=rc/broker.skprx" "$OUT/$name"
 else

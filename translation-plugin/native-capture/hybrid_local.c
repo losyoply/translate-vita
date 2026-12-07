@@ -1,6 +1,15 @@
 #include "hybrid_local.h"
 #include <string.h>
 
+int vth_local_call_match(VtoGameLookup *g,const char *key,size_t n){
+    if(!g||g->state!=VTO_GAME_READY||!g->worker.ready||!key||!n||
+       n>VTO_SERVICE_KEY||!vto_utf8(key,n))return 0;
+    size_t matched=0;
+    int rc=vto_lookup_match(&g->worker.db,key,n,g->worker.out,sizeof(g->worker.out),&matched,0);
+    memset(g->worker.out,0,sizeof(g->worker.out));
+    return rc==VTO_EXACT&&matched>0;
+}
+
 VthStatus vth_local_query(VtoGameLookup *g,VthTicket t,const char *key,size_t n,VtcPrefs p,VthGlyphRead glyph,void *ctx,uint8_t *staging,size_t cap,VthBitmap *bitmap,VthRenderReport *report){
     if(bitmap)memset(bitmap,0,sizeof(*bitmap));
     if(report)memset(report,0,sizeof(*report));

@@ -1,10 +1,11 @@
 /* Profile-driven native table-site engine. Based on pinned Rubi site capture,
- * placement, stream and profile interfaces (GPL-3.0). No CALL discovery or
- * OCR worker; only validated sites and bounded text copies. */
+ * placement, stream and profile interfaces (GPL-3.0). Rubi CALL source is
+ * fallback-only; no OCR dependency or per-title hard-coded CALL address. */
 #include "hybrid_hook.h"
 #include "hook_site_core.h"
 #include "hook_profile.h"
 #include "hook_stream.h"
+#include "hybrid_call_select.h"
 #include "hook_catalog.h"
 #include "../hook-profiles/custom_profile.h"
 #include "../offline-db/broker_client.h"
@@ -26,6 +27,99 @@ static VjoHookProfile profile;
 static uint8_t scratch[VJO_STREAM_RAW],sfo[8192],sc3[VJO_SC3_MAX_BYTES];
 static unsigned nsites,custom,sc3_count;static uint32_t live,callbacks,scratch_lock,seen;
 static int opened;
+/* CALL observation adapted from pinned Rubi game_ocr/hooks.c
+ * (EUPL-1.2 upstream; see third-party notices). */
+#define CALL_SLOTS VT_CALL_SLOTS
+enum { C_MEMCPY,C_STRCPY,C_STRNCPY,C_MEMMOVE,C_CLIB_MEMCPY,C_CLIB_STRNCPY,C_STRLCPY,C_STRNLEN,C_IMPORTS };
+static VjoStreamSlot call_slots[CALL_SLOTS];
+static VjoStreamClock call_clock;
+static tai_hook_ref_t call_ref[C_IMPORTS];
+static SceUID call_uid[C_IMPORTS];
+static unsigned call_count;
+static uint32_t call_base,call_size;
+static unsigned call_mode;
+static VtCallLearning learning;
+static void call_hit(const void *ptr,size_t written,int mem,uint32_t caller){
+    const uint8_t *p=ptr;
+    if(!__atomic_load_n(&live,__ATOMIC_ACQUIRE)||!p||written<4||
+       (mem&&written>VJO_STREAM_RAW)||caller<call_base||caller-call_base>=call_size)return;
+    unsigned lim=written>VJO_STREAM_RAW?VJO_STREAM_RAW:(unsigned)written,n=0;
+    while(n<lim&&p[n])n++;
+    if(n<4||(!mem&&n==lim)||!vjo_place_text_prefilter(p,n))return;
+    if(vjo_place_pointer_array(p,n)||(mem&&n<lim&&vjo_place_pointer_array(p,lim)))return;
+    vjo_stream_offer_caller(call_slots,CALL_SLOTS,&call_clock,caller,p,n,VJO_HOOK_ENC_AUTO);
+}
+#define C_ENTER() __atomic_add_fetch(&callbacks,1,__ATOMIC_ACQUIRE)
+#define C_LEAVE() __atomic_sub_fetch(&callbacks,1,__ATOMIC_RELEASE)
+#define C_RET() ((uint32_t)(uintptr_t)__builtin_return_address(0))
+#define C_COPY(name,idx,typ,ismem) \
+static void *name(void *d,const void *s,typ n){C_ENTER();void *r=TAI_CONTINUE(void*,call_ref[idx],d,s,n);call_hit(d,n,ismem,C_RET());C_LEAVE();return r;}
+C_COPY(c_memcpy,C_MEMCPY,size_t,1)
+C_COPY(c_memmove,C_MEMMOVE,size_t,1)
+C_COPY(c_clib_memcpy,C_CLIB_MEMCPY,SceSize,1)
+#define C_STRN(name,idx,typ) \
+static char *name(char *d,const char *s,typ n){C_ENTER();char *r=TAI_CONTINUE(char*,call_ref[idx],d,s,n);call_hit(d,n,0,C_RET());C_LEAVE();return r;}
+C_STRN(c_strncpy,C_STRNCPY,size_t)
+C_STRN(c_clib_strncpy,C_CLIB_STRNCPY,SceSize)
+static char *c_strcpy(char *d,const char *s){C_ENTER();char *r=TAI_CONTINUE(char*,call_ref[C_STRCPY],d,s);call_hit(d,VJO_STREAM_RAW,0,C_RET());C_LEAVE();return r;}
+static SceSize c_strlcpy(char *d,const char *s,SceSize cap){C_ENTER();SceSize r=TAI_CONTINUE(SceSize,call_ref[C_STRLCPY],d,s,cap);if(cap)call_hit(d,r<cap?r+1:cap,0,C_RET());C_LEAVE();return r;}
+static SceSize c_strnlen(const char *s,SceSize max){C_ENTER();SceSize r=TAI_CONTINUE(SceSize,call_ref[C_STRNLEN],s,max);if(r<max)call_hit(s,r+1,0,C_RET());C_LEAVE();return r;}
+static const struct{uint32_t lib,nid;const void *fn;} call_imports[C_IMPORTS]={
+    {0xBE43BB07u,0x7205BFDBu,c_memcpy},{0xBE43BB07u,0x85B924B7u,c_strcpy},
+    {0xBE43BB07u,0x9F87712Du,c_strncpy},{0xBE43BB07u,0xAF5C218Du,c_memmove},
+    {0xCAE9ACE6u,0x14E9DBD7u,c_clib_memcpy},{0xCAE9ACE6u,0xC458D60Au,c_clib_strncpy},
+    {0xCAE9ACE6u,0x2CDFCD1Cu,c_strlcpy},{0xCAE9ACE6u,0xAC595E68u,c_strnlen}
+};
+static unsigned call_open(const char *module,uint32_t base,uint32_t size){
+    if(!VJO_IMPORT_READY(taiHookFunctionImportForUser))return 0;
+    memset(call_slots,0,sizeof(call_slots));memset(&call_clock,0,sizeof(call_clock));memset(&learning,0,sizeof(learning));
+    call_count=0;call_base=base;call_size=size;
+    for(unsigned i=0;i<CALL_SLOTS;i++)call_slots[i].kind=2u;
+    for(unsigned i=0;i<C_IMPORTS;i++){
+        call_uid[i]=taiHookFunctionImport(&call_ref[i],module,call_imports[i].lib,call_imports[i].nid,call_imports[i].fn);
+        if(call_uid[i]>=0)call_count++;
+    }
+    return call_count;
+}
+int vth_call_active(void){return __atomic_load_n(&call_mode,__ATOMIC_ACQUIRE)!=0;}
+static size_t call_decode(const VjoStreamSnap *s,char *out,size_t cap){
+    size_t n=vjo_hook_decode(s->encoding,s->raw,s->n,out,cap,0);
+    return n?vjo_hook_clean(out,n):0;
+}
+size_t vth_call_poll(char *out,size_t cap,VthCallMatch match,void *ctx){
+    if(!out||cap<VTH_CAPTURE_CAP||!match||!vth_call_active()||
+       !__atomic_load_n(&live,__ATOMIC_ACQUIRE))return 0;
+    VjoStreamSnap s;
+    if(!learning.selected){
+        for(unsigned i=0;i<CALL_SLOTS;i++){
+            if(!vjo_stream_read(&call_slots[i],i+1,call_base,&s)||s.kind!=VT_CALL_KIND||
+               !vt_call_new(&learning.slot[i],s.key,s.seq))continue;
+            size_t n=call_decode(&s,out,cap);
+            if(n&&match(ctx,out,n)){
+                uint32_t h=2166136261u;for(size_t j=0;j<n;j++)h=(h^(uint8_t)out[j])*16777619u;
+                vt_call_prove(&learning.slot[i],h);
+            }
+        }
+        uint32_t key=vt_call_choose(&learning);
+        if(!key)return 0;
+        /* Reuse Rubi's keep operation under its stream lock. Never pin
+         * a different caller if the slot was replaced after the scan. */
+        int pinned=0;
+        for(unsigned i=0;i<CALL_SLOTS;i++){
+            VjoStreamSlot *p=&call_slots[i];
+            if(!vjo_stream_try_lock(p))continue;
+            int same=p->key==call_base+key;
+            if(same)vjo_stream_keep(p);
+            vjo_stream_unlock(p);
+            if(same){pinned=1;break;}
+        }
+        if(!pinned){learning.selected=0;return 0;}
+    }
+    if(!vt_call_latest(call_slots,CALL_SLOTS,call_base,learning.selected,seen,&s))return 0;
+    seen=s.seq;
+    size_t n=call_decode(&s,out,cap);
+    return n&&match(ctx,out,n)?n:0;
+}
 extern void vjo_hooks_observer_0(void),vjo_hooks_observer_1(void),vjo_hooks_observer_2(void),vjo_hooks_observer_3(void),vjo_hooks_observer_4(void),vjo_hooks_observer_5(void),vjo_hooks_observer_6(void),vjo_hooks_observer_7(void);
 static void (*const observers[SITES])(void)={vjo_hooks_observer_0,vjo_hooks_observer_1,vjo_hooks_observer_2,vjo_hooks_observer_3,vjo_hooks_observer_4,vjo_hooks_observer_5,vjo_hooks_observer_6,vjo_hooks_observer_7};
 static unsigned readable(uint32_t addr,unsigned max){
@@ -79,12 +173,16 @@ static uint16_t loaded_version(const char *module,const char *title){
 static int digest_equal(const void *p,unsigned n,const uint8_t *expected){br_sha256_context h;uint8_t d[32];br_sha256_init(&h);br_sha256_update(&h,p,n);br_sha256_out(&h,d);return !memcmp(d,expected,32);}
 static int load_profile(const char *title){
     custom=0;int n=vtb_client_profile(1,profile.raw,sizeof(profile.raw));
-    if(n>0){custom=1;if(!vt_custom_valid(profile.raw,(unsigned)n,title))return 0;}
-    else {if(n!=VTB_NO_SELECTION)return 0;const VtHookEntry *e=vt_hook_find(title);if(!e||(!e->ported&&!e->verified))return 0;
-        n=vtb_client_profile(0,profile.raw,sizeof(profile.raw));if(n<=0||!digest_equal(profile.raw,(unsigned)n,e->sha256))return 0;}
-    return vjo_hook_profile_parse(&profile,title,(unsigned)n);
+    if(n>0){custom=1;if(!vt_custom_valid(profile.raw,(unsigned)n,title))return -1;}
+    else {if(n!=VTB_NO_SELECTION)return -1;const VtHookEntry *e=vt_hook_find(title);if(!e||(!e->ported&&!e->verified)){profile.nl=profile.nv=0;vjo_hook_profile_clear();return 0;}
+        n=vtb_client_profile(0,profile.raw,sizeof(profile.raw));if(n<=0||!digest_equal(profile.raw,(unsigned)n,e->sha256))return -1;}
+    return vjo_hook_profile_parse(&profile,title,(unsigned)n)?1:-1;
 }
 static int range(uint32_t base,uint32_t size,uint32_t off){return off<size&&size-off>=16&&base<=UINT32_MAX-off&&readable(base+off,16)==16;}
+/* Diagnostic-only return: D1vvvvss, where vvvv is the observed APP_VER
+ * and ss is the furthest rejected stage. Never bypass a placement check. */
+static void diag_stage(unsigned *stage,unsigned value){if(value>*stage)*stage=value;}
+static int diag_code(uint16_t version,unsigned stage){return (int)(0xd1000000u|((uint32_t)version<<8)|stage);}
 static int install(SceUID mod,uint32_t base,uint32_t size,uint32_t off,int thumb,const VjoLunaSite *l,const VjoPlaceVerified *v,const uint8_t *snapshot){
     if(nsites>=SITES||!range(base,size,off)||memcmp(snapshot,(const void*)(uintptr_t)(base+off),16))return 0;
     for(unsigned i=0;i<nsites;i++){uint32_t a=sites[i].address,b=base+off;if(a>=b?a-b<16:b-a<16)return 0;}
@@ -98,35 +196,56 @@ int vth_site_open(const char *title){
     if(!vt_profile_title(title)||!VJO_IMPORT_READY(sceAppMgrAppParamGetString)||!VJO_IMPORT_READY(sceKernelGetMemBlockInfoByAddr)||!VJO_IMPORT_READY(taiGetModuleInfo)||!VJO_IMPORT_READY(sceKernelGetModuleInfo)||!VJO_IMPORT_READY(taiHookFunctionOffsetForUser))return VTH_SITE_UNSUPPORTED;
     char actual[16]={0};if(sceAppMgrAppParamGetString(sceKernelGetProcessId(),12,actual,sizeof(actual))<0||strcmp(actual,title))return VTH_SITE_UNSUPPORTED;
     SceKernelModuleInfo m={0};m.size=sizeof(m);tai_module_info_t t={0};t.size=sizeof(t);
-    if(taiGetModuleInfo(TAI_MAIN_MODULE,&t)<0||sceKernelGetModuleInfo(t.modid,&m)<0||!m.segments[0].vaddr||!m.segments[0].memsz)return VTH_SITE_PIN;
-    size_t len=sceClibStrnlen(m.path,sizeof(m.path));if(len<10||len==sizeof(m.path)||strcmp(m.path+len-9,"eboot.bin")||(m.path[len-10]!='/'&&m.path[len-10]!=':'))return VTH_SITE_PIN;
+    if(taiGetModuleInfo(TAI_MAIN_MODULE,&t)<0)return diag_code(0,1);
+    if(sceKernelGetModuleInfo(t.modid,&m)<0||!m.segments[0].vaddr||!m.segments[0].memsz)return diag_code(0,2);
+    size_t len=sceClibStrnlen(m.path,sizeof(m.path));if(len<10||len==sizeof(m.path)||strcmp(m.path+len-9,"eboot.bin")||(m.path[len-10]!='/'&&m.path[len-10]!=':'))return diag_code(0,3);
     uint16_t appv=loaded_version(m.path,title);
-    if(!load_profile(title)){vjo_hook_profile_clear();return VTH_SITE_UNSUPPORTED;}
+    /* A missing profile can use CALL, but a selected malformed custom
+     * profile or a broker/archive error must not silently bypass validation. */
+    int loaded=load_profile(title);
+    if(loaded<0){vjo_hook_profile_clear();return VTH_SITE_UNSUPPORTED;}
+    unsigned stage=4;
     opened=1;nsites=0;seen=0;sc3_count=0;memset(slots,0,sizeof(slots));memset(&clock,0,sizeof(clock));for(unsigned i=0;i<SITES;i++)sites[i].uid=-1;
     const VjoSc3Pin *pin=vjo_sc3_pin(title);
     if(!custom&&pin&&pin->bytes<=sizeof(sc3)&&!vtb_client_sc3(sc3,pin->bytes)&&digest_equal(sc3,pin->bytes,pin->sha256))sc3_count=(pin->bytes-VJO_SC3_HEADER)/2;
     uint32_t base=(uint32_t)(uintptr_t)m.segments[0].vaddr,size=m.segments[0].memsz;const uint8_t *code=(const uint8_t*)(uintptr_t)base;
     for(unsigned i=0;i<profile.nv;i++){
         const VjoPlaceVerified *v=&profile.verified[i];uint32_t off=v->off;
-        if(!range(base,size,off)||!vjo_place_verified_version(v,appv)||(custom&&(!appv||appv!=v->app_ver))||(v->encoding==VJO_HOOK_ENC_SC3&&!sc3_count))continue;
+        if(!vjo_place_verified_version(v,appv)||(custom&&(!appv||appv!=v->app_ver))){diag_stage(&stage,appv?6:5);continue;}
+        if(!range(base,size,off)){diag_stage(&stage,7);continue;}
+        if(v->encoding==VJO_HOOK_ENC_SC3&&!sc3_count){diag_stage(&stage,8);continue;}
         uint8_t sig[16];memcpy(sig,code+off,16);
-        if(vjo_place_check_verified(v,code,size,base,t.module_nid)!=VJO_PLACE_OK)continue;
-        if(custom&&vjo_place_check(code,size,base,off,v->thumb)!=VJO_PLACE_OK)continue;
+        int check=vjo_place_check_verified(v,code,size,base,t.module_nid);
+        if(check!=VJO_PLACE_OK){diag_stage(&stage,0x20u+(unsigned)check);continue;}
+        if(custom){check=vjo_place_check(code,size,base,off,v->thumb);if(check!=VJO_PLACE_OK){diag_stage(&stage,0x40u+(unsigned)check);continue;}}
         const VjoLunaSite *same=vjo_luna_site_at(profile.luna,profile.nl,off,appv,base,size);
-        install(t.modid,base,size,off,v->thumb,same,v,sig);
+        if(!install(t.modid,base,size,off,v->thumb,same,v,sig))diag_stage(&stage,0x60);
     }
     for(unsigned i=0;i<profile.nl;i++){
         const VjoLunaSite *l=&profile.luna[i];uint32_t off=vjo_luna_offset(l,base,size);
-        if(!appv||!vjo_luna_ported(l)||!vjo_luna_version_ok(profile.luna,profile.nl,l,appv)||off==VJO_LUNA_NO_OFFSET||!range(base,size,off))continue;
+        if(!appv){diag_stage(&stage,5);continue;}
+        if(!vjo_luna_ported(l)||!vjo_luna_version_ok(profile.luna,profile.nl,l,appv)){diag_stage(&stage,6);continue;}
+        if(off==VJO_LUNA_NO_OFFSET||!range(base,size,off)){diag_stage(&stage,7);continue;}
         uint8_t sig[16];memcpy(sig,code+off,16);int thumb=vjo_place_isa(sig,16,l->addr);
-        if(thumb<0||vjo_place_check(code,size,base,off,thumb)!=VJO_PLACE_OK)continue;
-        install(t.modid,base,size,off,thumb,l,0,sig);
+        if(thumb<0){diag_stage(&stage,0x10);continue;}
+        int check=vjo_place_check(code,size,base,off,thumb);
+        if(check!=VJO_PLACE_OK){diag_stage(&stage,0x40u+(unsigned)check);continue;}
+        if(!install(t.modid,base,size,off,thumb,l,0,sig))diag_stage(&stage,0x60);
     }
-    if(!nsites){opened=0;vjo_hook_profile_clear();return VTH_SITE_PIN;}
+    if(!nsites){
+        /* Preserve explicit custom-rule failures; automatic CALL fallback
+         * is for built-in or missing rules, after native site checks. */
+        if(!custom&&appv&&call_open(t.name,base,size)){
+            __atomic_store_n(&call_mode,1,__ATOMIC_RELEASE);
+            __atomic_store_n(&live,1,__ATOMIC_RELEASE);return VTH_SITE_ACTIVE;
+        }
+        opened=0;vjo_hook_profile_clear();return diag_code(appv,stage);
+    }
     __atomic_store_n(&live,1,__ATOMIC_RELEASE);return VTH_SITE_ACTIVE;
 }
 size_t vth_site_poll(char *out,size_t cap){
     if(!out||cap<VTH_CAPTURE_CAP||!__atomic_load_n(&live,__ATOMIC_ACQUIRE))return 0;
+    if(vth_call_active())return 0;
     VjoStreamSnap best={0},s;unsigned slot=0;
     for(unsigned i=0;i<nsites;i++)if(vjo_stream_read(&slots[i],i+1,0,&s)&&s.seq&&(int32_t)(s.seq-seen)>0&&(!best.seq||(int32_t)(s.seq-best.seq)>0)){best=s;slot=i;}
     if(!best.seq)return 0;
@@ -140,7 +259,10 @@ size_t vth_site_poll(char *out,size_t cap){
 int vth_site_close(void){
     __atomic_store_n(&live,0,__ATOMIC_RELEASE);if(!opened)return VTH_SITE_OFF;
     if(__atomic_load_n(&callbacks,__ATOMIC_ACQUIRE))return VTH_SITE_BUSY;
+    if(__atomic_load_n(&call_mode,__ATOMIC_ACQUIRE)){
+        for(unsigned i=C_IMPORTS;i-->0;)if(call_uid[i]>=0){if(taiHookRelease(call_uid[i],call_ref[i])<0)return VTH_SITE_BUSY;call_uid[i]=-1;}
+    }
     for(unsigned i=0;i<nsites;i++)if(sites[i].uid>=0){if(taiHookRelease(sites[i].uid,sites[i].ref)<0)return VTH_SITE_BUSY;sites[i].uid=-1;}
     sceKernelDelayThread(2000);if(__atomic_load_n(&callbacks,__ATOMIC_ACQUIRE))return VTH_SITE_BUSY;
-    nsites=0;opened=0;vjo_hook_profile_clear();return VTH_SITE_OFF;
+    __atomic_store_n(&call_mode,0,__ATOMIC_RELEASE);nsites=0;opened=0;vjo_hook_profile_clear();return VTH_SITE_OFF;
 }

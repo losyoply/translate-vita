@@ -32,5 +32,18 @@ int main(void){
     assert(vth_dialogue(&s,4));t=vth_hook_take(&s,1);const char *norm=" こんにちは!　";assert(vth_local_query(&g,t,norm,strlen(norm),p,vth_font_read,0,staging,sizeof(staging),&b,&r)==VTH_OK&&r.glyphs==8&&!r.missing);assert(vth_publish(&s,t,b,staging,panel,sizeof(panel)));
     assert(vth_dialogue(&s,5));t=vth_hook_take(&s,1);assert(vth_local_query(&g,t,"改行",strlen("改行"),p,vth_font_read,0,staging,sizeof(staging),&b,&r)==VTH_OK&&!r.missing);assert(g.reply.length==strlen("第一行\n第二行")&&!memcmp(g.reply.text,"第一行\n第二行",g.reply.length));assert(vth_publish(&s,t,b,staging,panel,sizeof(panel)));
     assert(vth_dialogue(&s,6));t=vth_hook_take(&s,1);assert(vth_local_query(&g,t,"衝突",strlen("衝突"),p,vth_font_read,0,staging,sizeof(staging),&b,&r)==VTH_MISSING);
+    /* Discovery candidates must not turn a fuzzy near-match or ambiguous
+     * source into dialogue. The gate must not mutate the current reply. */
+    VtoReply before=g.reply;VtoRequest req_before=g.request;
+    g.worker.fuzzy=50;
+    assert(vth_local_call_match(&g,key,strlen(key)));
+    assert(vth_local_call_match(&g,norm,strlen(norm)));
+    assert(!vth_local_call_match(&g,"こんにちは",strlen("こんにちは")));
+    assert(!vth_local_call_match(&g,"衝突",strlen("衝突")));
+    assert(!vth_local_call_match(&g,"選択肢",strlen("選択肢")));
+    assert(!vth_local_call_match(&g,"\xff",1));
+    assert(!vth_local_call_match(&g,0,0));
+    assert(g.worker.fuzzy==50&&!memcmp(&before,&g.reply,sizeof(before))&&!memcmp(&req_before,&g.request,sizeof(req_before)));
+    puts("CALL candidate gate: exact/normalized only, miss/ambiguity/invalid rejected, pending reply preserved PASS");
     vto_worker_close(&g.worker);assert(!unlink(path)&&!rmdir(dir));puts("JSON -> independent SQLite -> native CJK bitmap -> shared panel: BOM/escapes, original removed, exact/normalized, multiline, ambiguity, manual/AI, stale result PASS");return 0;
 }

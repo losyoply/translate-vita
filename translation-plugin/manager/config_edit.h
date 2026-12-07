@@ -8,6 +8,7 @@
 #endif
 #define VTC_CONFIG_MAX 65536u
 #define VTC_LEGACY_OFFLINE "ux0:data/psv_translate_capture_v11-offline.suprx"
+#define VTC_LEGACY_DIAG "ux0:data/psv_translate_capture_collar_diag.suprx"
 #define VTC_RELEASE_PLUGIN_PREFIX "ux0:data/psv_translate_capture_r"
 #define VTC_RELEASE_ID_LEN 16u
 #ifdef VTC_RELEASE_ID
@@ -57,6 +58,7 @@ static inline int release_path(const char *s,size_t n,const char *prefix,const c
 }
 static inline int own_plugin(const char *s,size_t n){
     if(n==sizeof(VTC_LEGACY_OFFLINE)-1&&!memcmp(s,VTC_LEGACY_OFFLINE,n))return 1;
+    if(n==sizeof(VTC_LEGACY_DIAG)-1&&!memcmp(s,VTC_LEGACY_DIAG,n))return 1;
     if(release_path(s,n,VTC_RELEASE_PLUGIN_PREFIX,".suprx")||release_path(s,n,VTC_RELEASE_PLUGIN_PREFIX,"-offline.suprx"))return 1;
 #if defined(VTC_INTEGRATED_PREVIEW) || defined(VTC_RELEASE_RC)
     const char trial[]="ux0:data/vitatranslate_offline_trial.suprx";

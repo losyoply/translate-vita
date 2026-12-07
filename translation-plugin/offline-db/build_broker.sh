@@ -4,8 +4,12 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 OUT="${BROKER_OUT:?}"
 mkdir -p "$OUT/stubs"
 profile_flags=(); profile_src=()
+if [[ -n "${VT_RELEASE_DIGEST:-}" ]]; then
+  [[ "$VT_RELEASE_DIGEST" =~ ^[0-9a-f]{64}$ ]]
+  profile_flags+=("-DVTB_RELEASE_DIGEST=\"$VT_RELEASE_DIGEST\"")
+fi
 if [[ -n "${VT_BROKER_RUBI_CORE:-}" ]]; then
-  profile_flags=(-DVTB_GENERIC -DVTB_CATALOG_TITLES -I"$VT_BROKER_RUBI_CORE" -I"${VT_HOOK_CATALOG_DIR:?}")
+  profile_flags+=(-DVTB_GENERIC -DVTB_CATALOG_TITLES -I"$VT_BROKER_RUBI_CORE" -I"${VT_HOOK_CATALOG_DIR:?}")
   profile_src=("$VT_BROKER_RUBI_CORE/hook_profile_file.c")
 fi
 arm-vita-eabi-gcc -std=gnu11 -Os -Wall -Wextra -Werror -fno-builtin -mfloat-abi=soft -mgeneral-regs-only -ffunction-sections -fdata-sections -nostdlib \

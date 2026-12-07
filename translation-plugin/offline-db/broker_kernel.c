@@ -81,6 +81,25 @@ static int worker(SceSize args,void *arg){(void)args;(void)arg;
 
 int vtoBrokerCall(const VtbRequest *q,VtbReply *out){
     int state,rc=VTB_DENIED,pid=ksceKernelGetProcessId();ENTER_SYSCALL(state);
+#ifdef VTB_RELEASE_DIGEST
+    /* The manager may ask only for a constant public release identifier.
+     * It cannot open an index, access preferences or submit a path. */
+    char manager_title[32]={0};
+    if(pid>0&&ksceKernelGetProcessTitleId(pid,manager_title,sizeof(manager_title))>=0&&
+       !memcmp(manager_title,"VTTR00001",sizeof("VTTR00001"))){
+        static const char digest[]=VTB_RELEASE_DIGEST;
+        VtbRequest status_req;
+        if(sizeof(digest)!=VTB_RELEASE_DIGEST_BYTES+1||!q||!out||
+           ksceKernelMemcpyUserToKernel(&status_req,q,sizeof(status_req))<0||
+           status_req.abi!=VTB_ABI||status_req.op!=VTB_RELEASE_STATUS||
+           status_req.ticket||status_req.offset||status_req.length)goto end;
+        rc=VTB_BUSY;if(!change(FREE,PREP))goto end;
+        memset(&reply,0,sizeof(reply));reply.abi=VTB_ABI;
+        reply.length=VTB_RELEASE_DIGEST_BYTES;memcpy(reply.data,digest,reply.length);
+        rc=ksceKernelMemcpyKernelToUser(out,&reply,sizeof(reply))<0?VTB_INVALID:0;
+        put(&phase,FREE);goto end;
+    }
+#endif
     if(!authorized(pid))goto end;
     rc=VTB_BUSY;if(!change(FREE,PREP))goto end;
     memset(&request,0,sizeof(request));

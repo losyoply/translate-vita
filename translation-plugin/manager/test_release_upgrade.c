@@ -11,6 +11,7 @@ int main(void){
     const char prior_plugin[]="ux0:data/psv_translate_capture_raabbccddeeff0011-offline.suprx";
     assert(rc_core_line(prior_core,strlen(prior_core)));
     assert(own_plugin(prior_plugin,strlen(prior_plugin)));
+    assert(own_plugin(VTC_LEGACY_DIAG,strlen(VTC_LEGACY_DIAG)));
     assert(!own_plugin("ux0:data/psv_translate_capture_rNOTOURS.suprx",strlen("ux0:data/psv_translate_capture_rNOTOURS.suprx")));
     assert(!rc_core_line("ur0:tai/vitatranslate_offline_broker_r000000000000000g.skprx",strlen("ur0:tai/vitatranslate_offline_broker_r000000000000000g.skprx")));
     assert(vt_install_versioned_variant(0,0)==VT_INSTALL_OFFLINE);
@@ -38,6 +39,10 @@ int main(void){
     assert(config_render_for(bad,sizeof(bad)-1,games,2,a,sizeof(a),&n,VTC_PLUGIN)<0);
     const char global[]="*KERNEL\n*ALL\nux0:data/psv_translate_capture_v11.suprx\n";
     assert(config_scan(global,sizeof(global)-1,games,2)<0);
+    const char diag[]="*KERNEL\n" VT_RC_CORE "\n*PCSG00866\n" VTC_LEGACY_DIAG "\nur0:tai/InfiniteNet.suprx\n";
+    const char diag_expected[]="*KERNEL\n" VT_RC_CORE "\n*PCSG00866\n" VTC_PLUGIN "\nur0:tai/InfiniteNet.suprx\n";
+    assert(!config_render_for(diag,sizeof(diag)-1,games,0,a,sizeof(a),&n,VTC_PLUGIN));
+    assert(n==sizeof(diag_expected)-1&&!memcmp(a,diag_expected,n));
     puts("Release upgrade: v11 migration, arbitrary prior release IDs, preserved unknown game, AI pairing, idempotence and invalid scope PASS");
     return 0;
 }

@@ -1,0 +1,57 @@
+#include "hybrid_call_select.h"
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+
+static VjoStreamSlot slots[12];
+static VjoStreamClock clock;
+static const uint32_t base=0x1000u,caller=0x101u;
+static void offer(uint32_t key,const char *s){
+    assert(vjo_stream_offer_caller(slots,12,&clock,base+key,
+        (const uint8_t *)s,(unsigned)strlen(s),0)>=0);
+}
+int main(void){
+    VtCallLearning learn={0};
+    assert(vt_call_new(&learn.slot[0],0x101,1));
+    vt_call_prove(&learn.slot[0],11);vt_call_prove(&learn.slot[0],11);
+    assert(!vt_call_choose(&learn)&&learn.slot[0].count==1);
+    assert(!vt_call_new(&learn.slot[0],0x101,1));
+    assert(vt_call_new(&learn.slot[0],0x101,2));vt_call_prove(&learn.slot[0],12);
+    assert(!vt_call_choose(&learn));
+    assert(vt_call_new(&learn.slot[0],0x101,3));vt_call_prove(&learn.slot[0],13);
+    assert(vt_call_new(&learn.slot[1],0x201,4));
+    vt_call_prove(&learn.slot[1],21);vt_call_prove(&learn.slot[1],22);vt_call_prove(&learn.slot[1],23);
+    assert(!vt_call_choose(&learn)); /* equal evidence: no guessing */
+    assert(vt_call_new(&learn.slot[1],0x301,5)&&!learn.slot[1].count);
+    assert(vt_call_choose(&learn)==0x101);
+    puts("CALL learning: distinct hits, duplicates, ties, replacement PASS");
+    for(unsigned i=0;i<12;i++)slots[i].kind=VT_CALL_KIND;
+    VjoStreamSnap s={0};
+    assert(!vt_call_latest(slots,12,base,caller,0,&s));
+    offer(caller,"第一の台詞");
+    offer(0x201u,"メニュー");
+    assert(vt_call_latest(slots,12,base,caller,0,&s));
+    assert(s.n==strlen("第一の台詞")&&!memcmp(s.raw,"第一の台詞",s.n));
+    uint32_t seen=s.seq;
+    offer(caller,"第一の台詞");
+    assert(!vt_call_latest(slots,12,base,caller,seen,&s));
+    for(unsigned i=0;i<1000;i++){
+        char line[64];snprintf(line,sizeof(line),"台詞 %u",i);offer(caller,line);
+        offer(0x201u,"メニュー");
+    }
+    assert(vt_call_latest(slots,12,base,caller,seen,&s));
+    assert(s.n==strlen("台詞 999")&&!memcmp(s.raw,"台詞 999",s.n));
+    seen=s.seq;
+    assert(vjo_stream_try_lock(&slots[s.id-1]));
+    assert(!vt_call_latest(slots,12,base,caller,0,&s));
+    vjo_stream_unlock(&slots[s.id-1]);
+    assert(!vt_call_latest(slots,12,base,caller,seen,&s));
+    __atomic_store_n(&clock.clock,UINT32_MAX-1u,__ATOMIC_RELAXED);
+    offer(caller,"前の台詞");
+    assert(vt_call_latest(slots,12,base,caller,0,&s)&&s.seq==UINT32_MAX);
+    offer(caller,"次の台詞");
+    assert(vt_call_latest(slots,12,base,caller,UINT32_MAX,&s)&&s.seq==1);
+    assert(!vt_call_latest(slots,12,base,caller,1,&s));
+    puts("CALL stream selection: empty, foreign caller, duplicate, 1000 updates, busy slot, sequence wrap PASS");
+    return 0;
+}
