@@ -477,16 +477,19 @@ def main():
     selector=ttk.Frame(keys);selector.pack(fill='x',pady=(8,10))
     groq_panel=ttk.Frame(keys)
     custom_panel=ttk.Frame(keys)
+    luna_panel=ttk.Frame(keys)
+    panels={'groq':groq_panel,'custom':custom_panel,'luna':luna_panel}
+    provider_labels={'groq':'Groq','custom':'自訂 API','luna':'LunaTranslator'}
     viewed_provider=tk.StringVar(value='groq')
     api_test_result=tk.StringVar(value='尚未測試')
     api_test_detail=tk.StringVar(value='使用目前已啟用的 API 與模型進行測試。')
     def refresh_provider_status():
-        name='Groq' if core.active_provider()=='groq' else '自訂 API'
+        name=provider_labels.get(core.active_provider(),'自訂 API')
         provider_status.set('目前使用：'+name+('（尚未設定 API Key）' if not core.api_configured() else ''))
     def show_provider(name):
         viewed_provider.set(name)
-        for panel in (groq_panel,custom_panel):panel.pack_forget()
-        (groq_panel if name=='groq' else custom_panel).pack(fill='both',expand=True)
+        for panel in panels.values():panel.pack_forget()
+        panels.get(name,custom_panel).pack(fill='both',expand=True)
         refresh_provider_status()
     def use_groq():
         try:
@@ -499,9 +502,13 @@ def main():
     groq_tab_button.pack(side='left')
     custom_button=btn(selector,'自訂 API 設定',lambda:show_provider('custom'))
     custom_button.pack(side='left',padx=8)
+    luna_button=btn(selector,'LunaTranslator 設定',lambda:show_provider('luna'))
+    luna_button.pack(side='left',padx=8)
     if MANAGED:
         custom_button.configure(state='disabled')
         protected_buttons.append(custom_button)
+        luna_button.configure(state='disabled')
+        protected_buttons.append(luna_button)
     ttk.Label(custom_panel,text='請使用可信且支援圖片輸入的 OpenAI-compatible API。',style='Muted.TLabel').pack(anchor='w')
     custom_cfg=core.custom_profile()
     custom_fields={}
@@ -538,6 +545,26 @@ def main():
     custom_save_button=btn(custom_panel,'儲存並使用自訂 API',save_custom,style='Primary.TButton')
     custom_save_button.pack(side='bottom',anchor='w',pady=3)
     editor_frame.pack(fill='both',expand=True,pady=(4,0))
+    luna_cfg=core.luna_profile()
+    luna_form=ttk.Frame(luna_panel);luna_form.pack(fill='x',pady=(2,0))
+    luna_form.columnconfigure(1,weight=1)
+    luna_fields={}
+    for row,(field,label,default) in enumerate((('base_url','服務位址','http://127.0.0.1:2333'),('translator','翻譯器 ID（選填）',''))):
+        ttk.Label(luna_form,text=label).grid(row=row,column=0,sticky='w',padx=(0,12),pady=1)
+        v=tk.StringVar(value=luna_cfg.get(field) or default)
+        luna_fields[field]=v
+        ttk.Entry(luna_form,textvariable=v).grid(row=row,column=1,sticky='ew',pady=1)
+    ttk.Label(luna_panel,text='LunaTranslator 需開啟「設定 → 網路服務」（預設埠 2333）。模型、金鑰與 Prompt 都在 Luna 內設定，本程式只轉送文字。',
+              style='Muted.TLabel',wraplength=560,justify='left').pack(anchor='w',pady=(4,1))
+    def save_luna():
+        try:
+            core.save_luna_api(luna_fields['base_url'].get(),luna_fields['translator'].get())
+            set_test_state('idle','尚未測試','使用目前已啟用的 API 與模型進行測試。')
+            show_provider('luna')
+            status.set('LunaTranslator 已儲存並啟用，下次翻譯生效。')
+        except (ValueError,OSError) as exc:messagebox.showerror('無法儲存',error(exc),parent=root)
+    luna_save_button=btn(luna_panel,'儲存並使用 LunaTranslator',save_luna,style='Primary.TButton')
+    luna_save_button.pack(side='bottom',anchor='w',pady=3)
     test_card=tk.Frame(keys,bg=C['bg'],highlightbackground=C['line'],highlightthickness=1,padx=10,pady=4)
     test_card.pack(side='bottom',fill='x',pady=(8,0))
     test_row=tk.Frame(test_card,bg=C['bg']);test_row.pack(fill='x')

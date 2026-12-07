@@ -43,6 +43,7 @@
 #endif
 #endif
 #endif
+#include "ocr_bridge.h"
 #ifdef PSV_REMOTE
 #include <psp2/kernel/rng.h>
 #include <bearssl.h>
@@ -837,6 +838,34 @@ static int transmit(const uint8_t *pixels,const VtcInfo *info,int s,unsigned inp
     (void)send_bytes(s,metrics,sizeof(metrics),until);
     return 0;
 }
+#if defined(VTC_OCR_PROBE) || defined(VTC_AUTO_OCR)
+static int auto_flag_present(void);
+#endif
+
+#ifdef VTC_LOCAL_OCR
+#define VTC_TEXT_MAX 3072
+/* Send the recognised line instead of the screenshot: same connect, token and
+   ACK handshake as transmit(), only the payload differs. The caller then polls
+   for the result exactly as it does for an image. */
+static int transmit_text(const char *text,unsigned len,const VtcInfo *info,int s) {
+    if(!text||!len)return -1;
+    if(len>VTC_TEXT_MAX)len=VTC_TEXT_MAX;
+    uint64_t start=(uint64_t)sceKernelGetSystemTimeWide(),until=start+VTC_TIMEOUT;
+    if(connect_socket(s,until)<0)return -1;
+    uint8_t header[76];
+    header[0]='V';header[1]='T';header[2]='T';header[3]='1';
+    for(unsigned i=0;i<64;i++)header[4+i]=(uint8_t)VTC_TOKEN[i];
+    put_u32(header+68,(uint32_t)info->sequence);
+    put_u32(header+72,len);
+    if(send_bytes(s,header,sizeof(header),until)<0)return -1;
+    if(send_bytes(s,(const uint8_t*)text,len,until)<0)return -1;
+    uint8_t ack=0;
+    if(recv_bytes(s,&ack,1,until)<0)return 1;
+    if(ack!='K')return -1;
+    return 0;
+}
+#endif
+
 static int capture(uint32_t job) {
     /* Initialize network outside the frame-copy timing and before memory preflight. */
     int sock=open_socket();if(sock<0)return -1;
@@ -873,7 +902,30 @@ static int capture(uint32_t job) {
     /* Network transfer is not part of the clean-frame interval. */
     if(ui_state==4&&sceKernelLockLwMutex(&panel_lock,1,0)>=0){vth_ai_clean(&hybrid,hybrid.pending[VTH_AI],0);subtitle_update();ui_state=1;sceKernelUnlockLwMutex(&panel_lock,1);}
     if(cancel_request||!running)goto done;
-    rc=transmit(pixels,&r,sock,input,effort);report(rc<0?29:30,rc);result=rc;
+#ifdef VTC_LOCAL_OCR
+    /* Local OCR mode: recognise the frame here and send the text instead of the
+       screenshot. If recognition yields nothing the image is sent as usual, so
+       this mode can only remove work from the PC, never break a capture. */
+    {
+        static int ocr_started;
+        if(!ocr_started){ocr_started=1;int irc=vtc_ocr_init();if(irc<0)vtc_ocr_write_status("init",irc,0,0);}
+        result=-1;
+        if(vtc_ocr_ready()){
+            static char ocr_text[VTC_TEXT_MAX];
+            uint64_t t0=(uint64_t)sceKernelGetSystemTimeWide();
+            /* pixels is the packed LUMA buffer vtc_copy() produced (1 byte per pixel). */
+            int n=vtc_ocr_read_grey(pixels,r.w,r.h,(size_t)r.w,ocr_text,sizeof(ocr_text));
+            unsigned ms=(unsigned)(((uint64_t)sceKernelGetSystemTimeWide()-t0)/1000u);
+            vtc_ocr_write_status("ocr",n,ms,ocr_text);
+            if(n>0)result=transmit_text(ocr_text,(unsigned)n,&r,sock);
+        }
+        if(result<0)result=transmit(pixels,&r,sock,input,effort);
+        rc=result;
+    }
+#else
+    rc=transmit(pixels,&r,sock,input,effort);
+#endif
+    report(rc<0?29:30,rc);result=rc;
 done:
     if(block>=0)sceKernelFreeMemBlock(block);
     sceNetSocketClose(sock);
@@ -917,16 +969,8 @@ static int poll_result(uint32_t job,VthTicket ticket,VthReflow reflow){
 #ifdef VTH_OFFLINE_TRIAL
 /* Single Hook worker owns capture polling, broker/SQLite, source text and
  * staging bitmap. No network or shared renderer operations under I/O locks. */
-#ifdef VTH_GENERIC_HOOKS
-static int local_call_match(void *ctx,const char *key,size_t n){return vth_local_call_match(ctx,key,n);}
-#endif
 static void local_poll_line(void){
-    size_t n;
-#ifdef VTH_GENERIC_HOOKS
-    if(vth_call_active())n=vth_call_poll(local_latest,sizeof(local_latest),local_call_match,&local_db);
-    else
-#endif
-    n=vth_site_poll(local_latest,sizeof(local_latest));
+    size_t n=vth_site_poll(local_latest,sizeof(local_latest));
     if(!n||n>VTO_SERVICE_KEY||!vto_utf8(local_latest,n))return;
     if(n==local_line_len&&!memcmp(local_line,local_latest,n))return;
     if(sceKernelLockLwMutex(&panel_lock,1,0)<0)return;
@@ -1005,9 +1049,6 @@ static int local_thread(SceSize args,void *argp){
 #ifdef VTH_PERSIST
             local_db.worker.fuzzy=query_fuzzy;
 #endif
-#ifdef VTH_GENERIC_HOOKS
-            if(vth_call_active())local_db.worker.fuzzy=0;
-#endif
             VthBitmap b;VthRenderReport rr;
             VthStatus status=vth_local_query(&local_db,t,local_line,local_line_len,p,vth_font_read,0,local_staging,sizeof(local_staging),&b,&rr);
             /* Drop a result if a newer captured line arrived while querying. */
@@ -1039,6 +1080,45 @@ done:
     return 0;
 }
 #endif
+#if defined(VTC_OCR_PROBE) || defined(VTC_AUTO_OCR)
+/* Auto mode toggle, a file so it can be flipped without a rebuild or UI work.
+   Also gates the on-device OCR: with automatic reading off, recognition is only
+   worth doing when the player asks for a translation. */
+static int auto_flag_present(void){
+    SceUID fd=sceIoOpen("ux0:data/VitaTranslateOffline/auto-on",SCE_O_RDONLY,0);
+    if(fd<0)return 0;
+    sceIoClose(fd);
+    return 1;
+}
+#endif
+#ifdef VTC_AUTO_OCR
+/* FNV-1a over every 8th pixel of the selected region: cheap enough for the idle
+   tick, and stable for as long as the same line stays on screen. */
+static uint32_t auto_hash_now(void){
+    struct { SceDisplayFrameBuf fb; uint32_t extra[2]; } ext={0};
+    ext.fb.size=sizeof(SceDisplayFrameBuf);
+    if(sceDisplayGetFrameBuf(&ext.fb,SCE_DISPLAY_SETBUF_NEXTFRAME)<0||!ext.fb.base)return 0;
+    SceDisplayFrameBuf f=ext.fb;
+    const uint8_t *base=(const uint8_t*)f.base;
+    VtcInfo r={0};
+    r.fw=f.width;r.fh=f.height;r.x=0;r.y=0;r.w=f.width;r.h=f.height;
+    if(sceKernelLockLwMutex(&touch_lock,1,0)>=0){
+        VtcLayout v=layout_capture(layout,use_region);
+        sceKernelUnlockLwMutex(&touch_lock,1);
+        if(v.w&&layout_valid(v)){r.x=v.x;r.y=v.y;r.w=v.w;r.h=v.h;}
+    }
+    if(!vtc_valid(&r,f.pitch,f.pixelformat))return 0;
+    unsigned bpp=vtc_bpp(f.pixelformat);
+    uint32_t h=2166136261u;
+    for(unsigned y=0;y<r.h;y+=8u){
+        const uint8_t *row=base+((size_t)(r.y+y)*f.pitch+r.x)*bpp;
+        for(unsigned x=0;x<r.w;x+=8u)
+            h=(h^vtc_gray(row+(size_t)x*bpp,f.pixelformat))*16777619u;
+    }
+    return h?h:1u;
+}
+#endif
+
 static void manual_translate(void){
     touch_request=0;cancel_request=0;
     if(sceKernelLockLwMutex(&touch_lock,1,0)>=0){clear_reflow();sceKernelUnlockLwMutex(&touch_lock,1);}
@@ -1067,7 +1147,9 @@ static void manual_translate(void){
         rc=poll_result(job,ticket,(VthReflow){0});
         if(rc==1||rc==-2||rc==-3)break;
         if(rc<0){if(++failures>=3)break;}else failures=0;
-        for(int i=0;i<10 && running && !cancel_request;i++)sceKernelDelayThread(100000);
+        /* Poll every ~200 ms while the server works: a 1 s granularity added up to
+           a full second of dead time between "translation ready" and "shown". */
+        for(int i=0;i<10 && running && !cancel_request;i++)sceKernelDelayThread(20000);
     }
 finish:
     if(sceKernelLockLwMutex(&panel_lock,1,0)>=0){if(cancel_request||!running)vth_cancel(&hybrid,ticket);else if(rc!=1)vth_finish_error(&hybrid,ticket,VTH_FAILED);subtitle_update();sceKernelUnlockLwMutex(&panel_lock,1);}
@@ -1191,6 +1273,30 @@ static int thread_main(SceSize args,void *argp) {
         #else
         (void)ticks;
         #endif
+#ifdef VTC_AUTO_OCR
+        /* Auto mode: no hook needed. Sample the selected region cheaply, and when
+           it has changed and then settled, trigger the same path the 譯 button
+           uses. Toggle by creating ux0:data/VitaTranslateOffline/auto-on. */
+        {
+            static uint32_t sample, committed;
+            static uint64_t changed;
+            static int auto_on = -1;
+            static unsigned probes;
+            uint64_t t = (uint64_t)sceKernelGetSystemTimeWide();
+            if (auto_on < 0 || (++probes % 20u) == 0u) auto_on = auto_flag_present();
+            if (auto_on && ui_enabled && !touch_request && !cancel_request && !selecting &&
+                ui_state == 0 && has_title) {
+                uint32_t h = auto_hash_now();
+                if (h) {
+                    if (h != sample) { sample = h; changed = t; }
+                    else if (h != committed && t - changed >= 300000u) {
+                        committed = h;
+                        touch_request = 1;
+                    }
+                }
+            }
+        }
+#endif
         sceKernelDelayThread(100000);
     }
 #ifdef VTH_PERSIST

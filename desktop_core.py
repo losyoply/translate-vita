@@ -127,7 +127,11 @@ def add_key(value):
 def custom_profile():
     return read('custom-api.json',{}) or {}
 
+def luna_profile():
+    return read('luna-api.json',{}) or {}
+
 def active_provider():
+    if luna_profile().get('active') is True:return 'luna'
     return 'custom' if custom_profile().get('active') is True else 'groq'
 
 def custom_api_config(base_url,model,api_key,extra_parameters=None,psv_reasoning_effort=False):
@@ -154,7 +158,39 @@ def custom_api_config(base_url,model,api_key,extra_parameters=None,psv_reasoning
     return {'active':True,'base_url':base_url,'model':model,'api_key':api_key,'extra_parameters':extra_parameters,'psv_reasoning_effort':psv_reasoning_effort is True}
 
 def save_custom_api(base_url,model,api_key,extra_parameters=None,psv_reasoning_effort=False):
+    luna=luna_profile()
+    if luna and luna.get('active') is True:save('luna-api.json',{**luna,'active':False})
     save('custom-api.json',custom_api_config(base_url,model,api_key,extra_parameters,psv_reasoning_effort))
+
+def luna_api_config(base_url,translator='',timeout_seconds=90):
+    """LunaTranslator keeps its own models and keys; only the endpoint is ours."""
+    base_url=base_url.strip().rstrip('/')
+    translator=translator.strip()
+    if not base_url:raise ValueError('請輸入 LunaTranslator 服務位址，例如 http://127.0.0.1:2333。')
+    try:
+        url=urlsplit(base_url)
+        valid=(url.scheme=='https' or (url.scheme=='http' and url.hostname in ('localhost','127.0.0.1','::1')))
+        valid=valid and bool(url.hostname) and not (url.username or url.password or url.query or url.fragment)
+        _=url.port
+    except ValueError:
+        valid=False
+    if not valid:raise ValueError('請輸入有效的服務位址（本機可用 HTTP，例如 http://127.0.0.1:2333）。')
+    if any(c in translator for c in '\r\n') or len(translator)>120:raise ValueError('翻譯器 ID 格式錯誤。')
+    try:timeout=max(5,min(240,int(timeout_seconds)))
+    except (TypeError,ValueError):timeout=90
+    return {'active':True,'base_url':base_url,'translator':translator,'timeout_seconds':timeout}
+
+def save_luna_api(base_url,translator='',timeout_seconds=90):
+    profile=custom_profile()
+    if profile and profile.get('active') is True:save('custom-api.json',{**profile,'active':False})
+    save('luna-api.json',luna_api_config(base_url,translator,timeout_seconds))
+
+def select_luna():
+    profile=luna_profile()
+    if not profile.get('base_url'):raise ValueError('請先設定 LunaTranslator 服務位址。')
+    custom=custom_profile()
+    if custom and custom.get('active') is True:save('custom-api.json',{**custom,'active':False})
+    save('luna-api.json',{**profile,'active':True})
 
 API_TEST_SENTENCE='明日もここで会いましょう。'
 
@@ -185,7 +221,9 @@ def test_api_translation(effort='low'):
     from subtitle_bitmap import FONT
     import server
     cfg=server.settings()
-    if not api_configured() or not all(cfg.get(k) for k in ('base_url','model','api_key')):
+    # LunaTranslator keeps its models and keys inside Luna: only the endpoint is ours.
+    required=('base_url',) if cfg.get('provider')=='luna' else ('base_url','model','api_key')
+    if not api_configured() or not all(cfg.get(k) for k in required):
         raise ValueError('請先完成目前使用的 API 設定。')
     if sys.platform=='darwin':
         candidates=['/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc',FONT]
@@ -207,8 +245,12 @@ def select_groq():
     if not key_rows():raise ValueError('請先新增 Groq API Key，再啟用 Groq。')
     profile=custom_profile()
     if profile:save('custom-api.json',{**profile,'active':False})
+    luna=luna_profile()
+    if luna:save('luna-api.json',{**luna,'active':False})
 
 def api_configured():
+    if active_provider()=='luna':
+        return bool(luna_profile().get('base_url'))
     if active_provider()=='custom':
         return all(custom_profile().get(k) for k in ('base_url','model','api_key'))
     return bool(key_rows())
