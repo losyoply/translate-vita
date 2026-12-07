@@ -3,7 +3,10 @@
 #ifndef VT_RC_CONFIG_H
 #define VT_RC_CONFIG_H
 #include "config_edit.h"
-#ifdef VTC_RELEASE_PRE2
+#define VT_RC_CORE_PREFIX "ur0:tai/vitatranslate_offline_broker_r"
+#ifdef VTC_RELEASE_ID
+#define VT_RC_CORE VT_RC_CORE_PREFIX VTC_RELEASE_ID ".skprx"
+#elif defined(VTC_RELEASE_PRE2)
 #define VT_RC_CORE "ur0:tai/vitatranslate_offline_broker_v11.skprx"
 #elif defined(VTC_RELEASE_PRE1)
 #define VT_RC_CORE "ur0:tai/vitatranslate_offline_broker_v10.skprx"
@@ -11,7 +14,8 @@
 #define VT_RC_CORE "ur0:tai/vitatranslate_offline_broker_v09.skprx"
 #endif
 static inline int rc_core_line(const char *s,size_t n){
-    const char *paths[]={VT_RC_CORE,"ur0:tai/vitatranslate_offline_broker_v10.skprx","ur0:tai/vitatranslate_offline_broker_v09.skprx","ux0:data/vitatranslate_offline_broker.i4.skprx","ux0:data/vitatranslate_offline_broker.v6a.skprx","ur0:tai/vitatranslate_offline_broker.skprx"};
+    if(release_path(s,n,VT_RC_CORE_PREFIX,".skprx"))return 1;
+    const char *paths[]={VT_RC_CORE,"ur0:tai/vitatranslate_offline_broker_v11.skprx","ur0:tai/vitatranslate_offline_broker_v10.skprx","ur0:tai/vitatranslate_offline_broker_v09.skprx","ux0:data/vitatranslate_offline_broker.i4.skprx","ux0:data/vitatranslate_offline_broker.v6a.skprx","ur0:tai/vitatranslate_offline_broker.skprx"};
     for(unsigned i=0;i<sizeof(paths)/sizeof(*paths);i++)if(strlen(paths[i])==n&&!memcmp(s,paths[i],n))return 1;
     return 0;
 }

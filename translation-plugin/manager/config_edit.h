@@ -7,7 +7,14 @@
 #include "../offline-db/broker_core.h"
 #endif
 #define VTC_CONFIG_MAX 65536u
-#define VTC_PLUGIN_OFFLINE "ux0:data/psv_translate_capture_v11-offline.suprx"
+#define VTC_LEGACY_OFFLINE "ux0:data/psv_translate_capture_v11-offline.suprx"
+#define VTC_RELEASE_PLUGIN_PREFIX "ux0:data/psv_translate_capture_r"
+#define VTC_RELEASE_ID_LEN 16u
+#ifdef VTC_RELEASE_ID
+#define VTC_PLUGIN VTC_RELEASE_PLUGIN_PREFIX VTC_RELEASE_ID ".suprx"
+#define VTC_PLUGIN_OFFLINE VTC_RELEASE_PLUGIN_PREFIX VTC_RELEASE_ID "-offline.suprx"
+#else
+#define VTC_PLUGIN_OFFLINE VTC_LEGACY_OFFLINE
 #ifdef VTC_RELEASE_PRE2
 #define VTC_PLUGIN "ux0:data/psv_translate_capture_v11.suprx"
 #elif defined(VTC_RELEASE_PRE1)
@@ -18,6 +25,7 @@
 #define VTC_PLUGIN "ux0:data/vitatranslate_offline_trial.suprx"
 #else
 #define VTC_PLUGIN "ux0:data/psv_translate_capture_v08.suprx"
+#endif
 #endif
 #define VTC_TITLE_MAX 512
 typedef struct {char id[10];int enabled;} VtcGame;
@@ -40,8 +48,16 @@ static inline void trim_span(const char **s,size_t *n){
     while(*n&&(**s==' '||**s=='\t')){(*s)++;(*n)--;}
     while(*n&&((*s)[*n-1]=='\r'||(*s)[*n-1]=='\n'||(*s)[*n-1]==' '||(*s)[*n-1]=='\t'))(*n)--;
 }
+/* Recognize only this project's strictly shaped immutable release paths. */
+static inline int release_path(const char *s,size_t n,const char *prefix,const char *suffix){
+    size_t p=strlen(prefix),q=strlen(suffix);
+    if(n!=p+VTC_RELEASE_ID_LEN+q||memcmp(s,prefix,p)||memcmp(s+p+VTC_RELEASE_ID_LEN,suffix,q))return 0;
+    for(unsigned i=0;i<VTC_RELEASE_ID_LEN;i++)if(!((s[p+i]>='0'&&s[p+i]<='9')||(s[p+i]>='a'&&s[p+i]<='f')))return 0;
+    return 1;
+}
 static inline int own_plugin(const char *s,size_t n){
-    if(n==sizeof(VTC_PLUGIN_OFFLINE)-1&&!memcmp(s,VTC_PLUGIN_OFFLINE,n))return 1;
+    if(n==sizeof(VTC_LEGACY_OFFLINE)-1&&!memcmp(s,VTC_LEGACY_OFFLINE,n))return 1;
+    if(release_path(s,n,VTC_RELEASE_PLUGIN_PREFIX,".suprx")||release_path(s,n,VTC_RELEASE_PLUGIN_PREFIX,"-offline.suprx"))return 1;
 #if defined(VTC_INTEGRATED_PREVIEW) || defined(VTC_RELEASE_RC)
     const char trial[]="ux0:data/vitatranslate_offline_trial.suprx";
     if(n==sizeof(trial)-1&&!memcmp(s,trial,n))return 1;
@@ -89,6 +105,9 @@ static inline int config_render_for(const char *in,size_t len,const VtcGame *gam
     if(!plugin||!own_plugin(plugin,strlen(plugin)))return -1;
     size_t plugin_len=strlen(plugin);
     unsigned char emitted[VTC_TITLE_MAX]={0},headers[VTC_TITLE_MAX]={0};int section=-1,system_section=1;
+#ifdef VTC_RELEASE_ID
+    int unknown_game=0,unknown_emitted=0;
+#endif
     *used=0;
     for(size_t pos=0;pos<len;){
         size_t end=pos;while(end<len&&in[end]!='\n')end++;if(end<len)end++;
@@ -101,6 +120,10 @@ static inline int config_render_for(const char *in,size_t len,const VtcGame *gam
             }
             section=find_game(games,count,s+1,n-1);system_section=n!=10||!memcmp(s+1,"NPXS",4);
             if(section>=0&&headers[section]++)return -2;
+#ifdef VTC_RELEASE_ID
+            unknown_game=unknown_emitted=0;
+            if(section<0&&!system_section){char id[10];memcpy(id,s+1,9);id[9]=0;unknown_game=title_valid(id);}
+#endif
         }
         if(own_plugin(s,n)){
             if(system_section)return -3;
@@ -111,6 +134,14 @@ static inline int config_render_for(const char *in,size_t len,const VtcGame *gam
                 }
                 pos=end;continue;
             }
+#ifdef VTC_RELEASE_ID
+            /* Installed games may be temporarily missing (e.g. card ejected).
+             * Migrate only our own entry, so they cannot later load an old
+             * user plugin against the new broker. Preserve all other lines. */
+            if(!unknown_game||unknown_emitted++)return -2;
+            if(append_bytes(out,cap,used,plugin,plugin_len)<0||append_bytes(out,cap,used,"\n",1)<0)return -1;
+            pos=end;continue;
+#endif
         }
         if(append_bytes(out,cap,used,in+pos,end-pos)<0)return -1;
         pos=end;

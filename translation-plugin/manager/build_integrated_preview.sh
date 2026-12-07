@@ -26,6 +26,14 @@ if [[ "${VT_RELEASE_RC:-0}" == 1 ]]; then
   if [[ "${VT_RELEASE_PRE2:-0}" == 1 ]]; then catalog_flags+=(-DVTC_RELEASE_PRE2); fi
   test -f "${VT_RC_PLUGIN:?}"
   test -f "${VT_RC_BROKER:?}"
+  if [[ "${VT_RELEASE_PRE2:-0}" == 1 ]]; then
+    # A changed payload pair automatically gets fresh immutable paths. Hash
+    # the two binary digests, not filenames or the mutable pairing records.
+    release_id=$(sha256sum "$VT_RC_PLUGIN" "$VT_RC_BROKER" | awk '{print $1}' | sha256sum | cut -c1-16)
+    [[ "$release_id" =~ ^[0-9a-f]{16}$ ]]
+    catalog_flags+=("-DVTC_RELEASE_ID=\"$release_id\"")
+    printf 'Immutable payload release ID: %s\n' "$release_id"
+  fi
   if [[ -n "${VT_RC_EXISTING_I4_SHA256:-}" ]]; then
     [[ "$VT_RC_EXISTING_I4_SHA256" =~ ^[0-9a-f]{64}$ ]]
     catalog_flags+=("-DVT_RC_EXISTING_I4_SHA256=\"$VT_RC_EXISTING_I4_SHA256\"")

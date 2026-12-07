@@ -247,9 +247,8 @@ static int leftover(const char *p){
     snprintf(tmp,sizeof(tmp),"%s.vt-old",p);return stat_path(tmp)!=ENOENT_VITA;
 }
 #ifdef VTC_RELEASE_RC
-/* Versioned destinations are immutable during this RC. Stream-copy only
- * absent files, sync and verify before making the new path visible. An
- * interrupted stage or a conflicting existing file is never overwritten. */
+/* Each new release uses immutable, content-versioned destinations. Verify
+ * the complete payload before switching taiHEN; leave old binaries intact. */
 static const char *const rc_src[]={"app0:rc/plugin.suprx","app0:rc/broker.skprx"};
 static const char *rc_dst[]={VTC_PLUGIN,VT_RC_CORE};
 #ifdef VTC_RELEASE_PRE2
@@ -311,7 +310,11 @@ static int rc_pair_state(void){
         int installed=0;
         if(da>=0&&db>=0){VtcNetworkConfig net,adm;if(vtc_network_load(pair_dst[0],&net)<0||vtc_network_load(pair_dst[1],&adm)<0||strcmp(net.host,adm.host)||memcmp(net.port,adm.port,2)||memcmp(net.point,adm.point,65))return -2;installed=2;}
         else if(da!=ENOENT_VITA||db!=ENOENT_VITA)installed=1;
+#ifdef VTC_RELEASE_ID
+        rc_variant=vt_install_versioned_variant(0,installed);
+#else
         rc_variant=vt_install_variant(0,installed,stat_path(VTC_PLUGIN)>=0);
+#endif
         if(rc_variant==VT_INSTALL_BLOCK)return -2;
         rc_dst[0]=rc_variant==VT_INSTALL_OFFLINE?VTC_PLUGIN_OFFLINE:VTC_PLUGIN;
         return 1;
@@ -335,7 +338,13 @@ static int rc_payload_state(void){
     for(unsigned i=0;i<2;i++){
         const char *src=rc_source(i);
         SceIoStat s;if(sceIoGetstat(src,&s)<0||!SCE_S_ISREG(s.st_mode)||s.st_size<64||s.st_size>4*1024*1024)return -1;
-        char tmp[128];snprintf(tmp,sizeof(tmp),"%s.vt-install-new",rc_dst[i]);if(stat_path(tmp)!=ENOENT_VITA)return -1;
+        char tmp[128];snprintf(tmp,sizeof(tmp),"%s.vt-install-new",rc_dst[i]);
+#ifdef VTC_RELEASE_ID
+        SceIoStat staged;int st=sceIoGetstat(tmp,&staged);
+        if(st!=ENOENT_VITA&&(st<0||!SCE_S_ISREG(staged.st_mode)))return -1;
+#else
+        if(stat_path(tmp)!=ENOENT_VITA)return -1;
+#endif
         int k=stat_path(rc_dst[i]);if(k==ENOENT_VITA)missing=1;else if(k<0||!rc_equal(src,rc_dst[i]))return -1;
     }
     int r=vou_rule_builtin_status(VOU_ROOT);if(r<0)return -1;if(!r)missing=1;
@@ -349,7 +358,23 @@ static int rc_deploy(void){
     for(unsigned i=0;i<2;i++){
         const char *src=rc_source(i);
         if(rc_equal(src,rc_dst[i]))continue;
-        char tmp[128];snprintf(tmp,sizeof(tmp),"%s.vt-install-new",rc_dst[i]);if(stat_path(tmp)!=ENOENT_VITA||stat_path(rc_dst[i])!=ENOENT_VITA)return 0;
+        char tmp[128];snprintf(tmp,sizeof(tmp),"%s.vt-install-new",rc_dst[i]);if(stat_path(rc_dst[i])!=ENOENT_VITA)return 0;
+#ifdef VTC_RELEASE_ID
+        /* A previous attempt may have stopped while copying this release's
+         * own staging file. Reuse a verified copy, or discard only this
+         * incomplete staging file. Never remove an installed binary. */
+        SceIoStat staged;int st=sceIoGetstat(tmp,&staged);
+        if(st!=ENOENT_VITA){
+            if(st<0||!SCE_S_ISREG(staged.st_mode))return 0;
+            if(rc_equal(src,tmp)){
+                if(stat_path(rc_dst[i])!=ENOENT_VITA||sceIoRename(tmp,rc_dst[i])<0||!rc_equal(src,rc_dst[i]))return 0;
+                continue;
+            }
+            if(sceIoRemove(tmp)<0||stat_path(tmp)!=ENOENT_VITA)return 0;
+        }
+#else
+        if(stat_path(tmp)!=ENOENT_VITA)return 0;
+#endif
         int f=sceIoOpen(src,SCE_O_RDONLY,0);if(f<0)return 0;
         int g=sceIoOpen(tmp,SCE_O_WRONLY|SCE_O_CREAT,0666);if(g<0){sceIoClose(f);return 0;}
         int ok=1;unsigned total=0;for(;;){int n=sceIoRead(f,rc_chunk,sizeof(rc_chunk));if(n<0){ok=0;break;}if(!n)break;if(!total&&(n<4||memcmp(rc_chunk,"SCE\0",4))){ok=0;break;}total+=(unsigned)n;if(total>4*1024*1024){ok=0;break;}unsigned off=0;while(off<(unsigned)n){int k=sceIoWrite(g,rc_chunk+off,(unsigned)n-off);if(k<=0){ok=0;break;}off+=(unsigned)k;}if(!ok)break;}
