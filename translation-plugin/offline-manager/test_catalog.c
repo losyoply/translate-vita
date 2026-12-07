@@ -29,6 +29,7 @@ int main(void){
     assert(vou_policy_set(root,"PCSG01157",0,0));assert(vou_policy_set(root,"PCSG01157",2,1));assert(vou_policy_get(root,"PCSG01157",&mode,&fuzzy)&&mode==2&&fuzzy);
     assert(vou_policy_get(root,"PCSG00001",&mode,&fuzzy)&&mode==1&&!fuzzy);
     snprintf(p,sizeof(p),"%s/index/PCSG01157/policy.b",root);put(p,"torn");assert(vou_policy_get(root,"PCSG01157",&mode,&fuzzy)&&mode==0&&!fuzzy);
+    assert(vou_policy_set(root,"PCSG01157",1,80));assert(vou_policy_get(root,"PCSG01157",&mode,&fuzzy)&&mode==1&&fuzzy==80);assert(!vou_policy_set(root,"PCSG01157",1,49)&&!vou_policy_set(root,"PCSG01157",1,101));
     assert(!vou_policy_set(root,"../evil!!",1,0)&&!vou_policy_set(root,"PCSG01157",9,0));
     const char *files[]={"import/a.json","import/b.json","index/PCSG01157/selection.a","index/PCSG01157/selection.b","index/PCSG01157/policy.a","index/PCSG01157/policy.b","index/PCSG01157/p0000000000000001/index.sqlite","index/PCSG01157/p0000000000000002/index.sqlite","index/PCSG00001/p0000000000000003/index.sqlite"};
     for(unsigned i=0;i<sizeof(files)/sizeof(files[0]);i++){snprintf(p,sizeof(p),"%s/%s",root,files[i]);assert(!unlink(p));}

@@ -25,6 +25,7 @@ int main(int argc,char **argv){assert(argc==3);FILE *f=fopen(argv[1],"rb");asser
     assert(run(1,"NPXS10015",VTB_PROFILE,0,0,0)==VTB_DENIED&&!opens);
     assert(run(1,"PCSG01157",VTB_POLICY,0,0,0)==0&&r.length==2&&r.data[0]==1&&!r.data[1]);assert(run(2,"PCSG00992",VTB_POLICY,0,0,0)==0&&r.length==2&&!r.data[0]&&r.data[1]==1);
     assert(run(2,"PCSG00992",VTB_POLICY,0,1,0)==VTB_INVALID);policy[15]^=1;assert(run(2,"PCSG00992",VTB_POLICY,0,0,0)==VTB_FORMAT);policy[15]^=1;
+    assert(vto_policy_encode(policy,2,1,80));assert(run(2,"PCSG00992",VTB_POLICY,0,0,0)==0&&r.data[0]==1&&r.data[1]==80&&r.generation==2);assert(vto_policy_encode(policy,1,0,1));
     unsigned before=opens;assert(vth_startup_gate(0,VTH_OFF,probe)==VTH_START_DISABLED&&!probes&&opens==before);
     assert(vth_startup_gate(VTB_FORMAT,VTH_AUTO,probe)==VTB_FORMAT&&!probes);
     File selection=files[0],index=files[1];files[0].path=0;

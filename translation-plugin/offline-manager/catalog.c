@@ -71,7 +71,7 @@ static VtoPolicy policy_read(const char *path,int *absent){VtoPolicy p={0};unsig
 }
 static int policy_slots(const char *root,const char *title,char *dir,char *a,char *b,VtoPolicy *x,VtoPolicy *y){if(!parent(dir,root,title)||!join(a,dir,"policy.a")||!join(b,dir,"policy.b"))return 0;int m,n;*x=policy_read(a,&m);*y=policy_read(b,&n);return x->valid||y->valid||(m&&n);}
 int vou_policy_get(const char *root,const char *title,unsigned *mode,unsigned *fuzzy){char dir[CAP],a[CAP],b[CAP];VtoPolicy x,y;if(!mode||!fuzzy||!policy_slots(root,title,dir,a,b,&x,&y))return 0;VtoPolicy p=vto_policy_latest(x,y);*mode=p.valid?p.mode:1;*fuzzy=p.valid?p.fuzzy:0;return 1;}
-int vou_policy_set(const char *root,const char *title,unsigned mode,unsigned fuzzy){char dir[CAP],a[CAP],b[CAP];VtoPolicy x,y;if(mode>3||fuzzy>1||!vou_make_dirs(root)||!policy_slots(root,title,dir,a,b,&x,&y))return 0;VtoPolicy p=vto_policy_latest(x,y);if(p.gen==UINT32_MAX)return 0;
+int vou_policy_set(const char *root,const char *title,unsigned mode,unsigned fuzzy){char dir[CAP],a[CAP],b[CAP];VtoPolicy x,y;if(mode>3||!vto_fuzzy_setting_valid(fuzzy)||!vou_make_dirs(root)||!policy_slots(root,title,dir,a,b,&x,&y))return 0;VtoPolicy p=vto_policy_latest(x,y);if(p.gen==UINT32_MAX)return 0;
 #ifdef VTO_VITA
     SceIoStat st;int rc=sceIoGetstat(dir,&st);if(rc==(int)0x80010002){if(sceIoMkdir(dir,0777)<0)return 0;}else if(rc<0||!SCE_S_ISDIR(st.st_mode))return 0;
 #else

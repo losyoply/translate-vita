@@ -25,6 +25,7 @@
 #include "offline_ui.h"
 #include "import_job.h"
 #include "catalog.h"
+#include "../offline-db/fuzzy_policy.h"
 #ifdef VOU_HOOK_CATALOG
 #include "hook_catalog.h"
 #include "rule_store.h"
@@ -79,6 +80,7 @@ static int rule_builtin,rule_custom,rule_result;
 #ifdef VTC_RELEASE_PRE1
 static unsigned policy_mode,policy_fuzzy,policy_cursor;
 static int policy_valid,policy_result;
+static void policy_fuzzy_step(int delta){policy_fuzzy=vto_fuzzy_step(policy_fuzzy,delta);}
 static void open_policy(void){policy_cursor=0;policy_result=0;policy_mode=0;policy_fuzzy=0;policy_valid=vou_policy_get(VOU_ROOT,games[offline.game].id,&policy_mode,&policy_fuzzy);offline.page=VOU_SUBTITLE;}
 static void save_policy(void){if(!policy_valid||offline.game>=count)return;policy_result=vou_policy_set(VOU_ROOT,games[offline.game].id,policy_mode,policy_fuzzy)?1:-1;}
 #define RULE_END 4u
@@ -392,7 +394,9 @@ static void draw_offline(void){
     }else if(offline.page==VOU_SUBTITLE){
         Label modes[]={ml_policy_off,ml_policy_auto,ml_policy_manual,ml_policy_pause};
         for(unsigned i=0;i<4;i++){int x=24+(int)(i%2)*460,y=152+(int)(i/2)*64;box(x,y,452,56,policy_mode==i?0xff695132:0xff332a22);center(x,y,452,56,modes[i],policy_cursor==0?white:muted);}
-        box(24,290,912,64,policy_cursor==1?0xff554235:0xff332a22);bitmap(42,309,ml_policy_fuzzy,white);center(720,295,200,54,policy_fuzzy?ml_policy_yes:ml_policy_no,accent);
+        box(24,290,912,64,policy_cursor==1?0xff554235:0xff332a22);bitmap(42,309,ml_policy_fuzzy,white);
+        box(680,300,56,44,0xff40352d);center(680,300,56,44,ml_ascii['-'-32],white);box(864,300,56,44,0xff40352d);center(864,300,56,44,ml_ascii['+'-32],white);
+        if(policy_fuzzy){snprintf(line,sizeof(line),"%u%%",vto_fuzzy_threshold(policy_fuzzy));txt(770,309,88,line,accent);}else center(740,295,120,54,ml_policy_no,accent);
         if(!policy_valid||policy_result)bitmap(24,388,policy_result>0?ml_policy_saved:ml_policy_bad,muted);
         action=ml_policy_save;select_button=policy_valid;note=&ml_policy_hint;
 #endif
@@ -494,7 +498,7 @@ static void offline_move(int delta){
 }
 static void offline_step(int delta){
 #ifdef VTC_RELEASE_PRE1
-    if(offline.page==VOU_SUBTITLE){if(policy_valid){if(policy_cursor==0)policy_mode=(policy_mode+(delta<0?3:1))%4;else policy_fuzzy=!policy_fuzzy;policy_result=0;}return;}
+    if(offline.page==VOU_SUBTITLE){if(policy_valid){if(policy_cursor==0)policy_mode=(policy_mode+(delta<0?3:1))%4;else policy_fuzzy_step(delta);policy_result=0;}return;}
 #endif
     if(offline.page==VOU_SUBTITLE)vou_font(&offline,delta<0?-2:2);
     else if(offline.page!=VOU_HOME)offline_move(delta*(int)VOU_ROWS);
@@ -505,7 +509,7 @@ static void offline_tap(int x,int y){
     if(offline.page==VOU_HOOK){int menu=vou_menu_at(x,y);if(menu>=0){if((unsigned)menu+RULE_FIRST<RULE_END){rule_menu=(unsigned)menu+RULE_FIRST;offline_select();}return;}}
 #endif
 #ifdef VTC_RELEASE_PRE1
-    if(offline.page==VOU_SUBTITLE&&policy_valid){if(x>=24&&x<936&&y>=152&&y<272){unsigned i=(unsigned)(y-152)/64*2+(unsigned)(x-24)/460;if(i<4&&(y-152)%64<56&&(x-24)%460<452){policy_mode=i;policy_cursor=0;policy_result=0;}return;}if(x>=24&&x<936&&y>=290&&y<354){policy_fuzzy=!policy_fuzzy;policy_cursor=1;policy_result=0;return;}}
+    if(offline.page==VOU_SUBTITLE&&policy_valid){if(x>=24&&x<936&&y>=152&&y<272){unsigned i=(unsigned)(y-152)/64*2+(unsigned)(x-24)/460;if(i<4&&(y-152)%64<56&&(x-24)%460<452){policy_mode=i;policy_cursor=0;policy_result=0;}return;}if(x>=24&&x<936&&y>=290&&y<354){policy_cursor=1;if(x>=680&&x<736)policy_fuzzy_step(-1);else if(x>=864&&x<920)policy_fuzzy_step(1);policy_result=0;return;}}
 #endif
     if(import_confirm){if(y>=364&&y<416){if(x>=120&&x<450)import_confirm=0;else if(x>=510&&x<840)start_import();}return;}
     if(import_notice){if(y>=364&&y<416&&x>=510&&x<840){if(import_running())vou_job_cancel(&import_job);else dismiss_import();}return;}

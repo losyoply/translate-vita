@@ -1,6 +1,7 @@
 #include "broker_client.h"
 #include "selection_record.h"
 #include "prefs_record.h"
+#include "fuzzy_policy.h"
 #include <string.h>
 #ifdef VTO_WEAK_BROKER
 #include "vjo_import.h"
@@ -21,7 +22,7 @@ int vtb_client_open(VtbReply *out){return vtb_client_open_for(VTB_TITLE,out);}
 int vtb_client_profile(int custom,void *out,unsigned cap){if(!out||!cap||cap>1024)return VTB_INVALID;int rc=call(custom?VTB_CUSTOM_PROFILE:VTB_PROFILE,0,0);if(rc)return rc;if(!reply.length||reply.length>cap)return VTB_FORMAT;memcpy(out,reply.data,reply.length);return (int)reply.length;}
 int vtb_client_sc3(void *out,unsigned bytes){if(!out||!bytes||bytes>16384)return VTB_INVALID;for(unsigned off=0;off<bytes;){unsigned n=bytes-off;if(n>VTB_PAGE)n=VTB_PAGE;int rc=call(VTB_SC3,off,n);if(rc)return rc;if(reply.size!=bytes||reply.length!=n)return VTB_FORMAT;memcpy((unsigned char*)out+off,reply.data,n);off+=n;}return 0;}
 int vtb_client_sfo(unsigned location,void *out,unsigned cap){if(!out||!cap||location>VTB_SFO_GRO_APP)return VTB_INVALID;int rc=call(VTB_SFO,location,0);if(rc)return rc;if(!reply.length||reply.length>VTB_PAGE||reply.length>cap||reply.size!=reply.length)return VTB_FORMAT;memcpy(out,reply.data,reply.length);return (int)reply.length;}
-int vtb_client_policy(unsigned *mode,unsigned *fuzzy){if(!mode||!fuzzy)return VTB_INVALID;int rc=call(VTB_POLICY,0,0);if(rc)return rc;if(reply.length!=2||reply.data[0]>3||reply.data[1]>1)return VTB_FORMAT;*mode=reply.data[0];*fuzzy=reply.data[1];return 0;}
+int vtb_client_policy(unsigned *mode,unsigned *fuzzy){if(!mode||!fuzzy)return VTB_INVALID;int rc=call(VTB_POLICY,0,0);if(rc)return rc;if(reply.length!=2||reply.data[0]>3||!vto_fuzzy_setting_valid(reply.data[1]))return VTB_FORMAT;*mode=reply.data[0];*fuzzy=reply.data[1];return 0;}
 int vtb_client_policy_revision(unsigned *mode,unsigned *fuzzy,uint32_t *gen){int rc=vtb_client_policy(mode,fuzzy);if(!rc&&gen)*gen=reply.generation;return rc;}
 int vtb_client_probe(void){int rc=call(VTB_PROBE,0,0);if(rc)return rc;return reply.ticket||reply.length||reply.size||reply.generation?VTB_FORMAT:0;}
 /* Independent reply buffer: settings thread never touches the Hook owner's

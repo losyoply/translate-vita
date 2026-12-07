@@ -1,5 +1,6 @@
 #include "index.h"
 #include "match.h"
+#include "fuzzy_policy.h"
 #include <string.h>
 #include <fcntl.h>
 #include <unistd.h>
@@ -9,6 +10,13 @@
 #endif
 #define VTO_STR1(x) #x
 #define VTO_STR(x) VTO_STR1(x)
+#if !defined(VTO_VITA) || defined(VTO_EMBEDDED_SQLITE)
+/* The release uses embedded SQLite. Bound legacy scans even when there is
+ * no length index; older platform SQLite retains the explicit row cap. */
+#define VTO_FUZZY_VM_GUARD 1
+typedef struct {unsigned remaining;int exceeded;} VtoFuzzyGuard;
+static int fuzzy_vm_guard(void *ctx){VtoFuzzyGuard *g=ctx;if(g->remaining)g->remaining--;if(!g->remaining)g->exceeded=1;return g->exceeded;}
+#endif
 #ifdef VTO_VITA
 #include <psp2/io/fcntl.h>
 #include <psp2/io/stat.h>
@@ -85,6 +93,8 @@ static int create_index(VtoIndex *x,const char *path,const char *title,int stage
     if(!exec(x->db,"CREATE TABLE vto_normalized(src TEXT PRIMARY KEY COLLATE BINARY NOT NULL,dst TEXT NOT NULL,ambiguous INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID;")||
        !prep(x->db,&x->norm_insert,"INSERT OR IGNORE INTO vto_normalized(src,dst) VALUES(?1,?2)")||
        !prep(x->db,&x->norm_conflict,"UPDATE vto_normalized SET ambiguous=1 WHERE src=?1 AND dst<>?2 COLLATE BINARY AND ambiguous=0"))goto bad;
+    /* Keep imports cancellable: maintain the optional length index per row. */
+    if(sqlite3_libversion_number()>=3009000&&!exec(x->db,"CREATE INDEX vto_fuzzy_len_v1 ON vto_normalized(length(src));"))goto bad;
     return VTO_EXACT;
 bad:
     if(s)sqlite3_finalize(s);
@@ -130,7 +140,16 @@ int vto_open(VtoIndex *x,const char *path,const char *title){
     if(!prep(x->db,&x->lookup,"SELECT dst,ambiguous FROM vto_lines WHERE src=?1 COLLATE BINARY"))goto bad;
     /* Optional extension, deliberately compatible with already imported v1. */
     if(prep(x->db,&x->norm_lookup,"SELECT dst,ambiguous FROM vto_normalized WHERE src=?1 COLLATE BINARY")){
-        if(!prep(x->db,&x->fuzzy_lookup,"SELECT src,dst,ambiguous FROM vto_normalized WHERE src>=?1 COLLATE BINARY AND src<?2 COLLATE BINARY ORDER BY src LIMIT 17"))goto bad;
+        /* The length index covers src (the WITHOUT ROWID primary key).
+         * Read translations only for best-score candidates. */
+        if(prep(x->db,&x->fuzzy_lookup,"SELECT src FROM vto_normalized INDEXED BY vto_fuzzy_len_v1 WHERE length(src) BETWEEN ?1 AND ?2 LIMIT 50001"))x->fuzzy_indexed=1;
+        else if(!prep(x->db,&x->fuzzy_lookup,
+#ifdef VTO_FUZZY_VM_GUARD
+            "SELECT src FROM vto_normalized WHERE length(src) BETWEEN ?1 AND ?2 LIMIT 50001"
+#else
+            "SELECT src FROM vto_normalized LIMIT 50001"
+#endif
+            ))goto bad;
     }else{x->norm_lookup=0;}
     return VTO_EXACT;
 bad:
@@ -167,19 +186,51 @@ int vto_lookup_match(VtoIndex *x,const char *k,size_t kn,char *out,size_t cap,si
     int r=vto_lookup(x,k,kn,out,cap,n);if(r!=VTO_MISS||!x->norm_lookup)return r;
     char norm[VTO_KEY_MAX+1];size_t nn=vto_normalize(k,kn,norm);if(!nn)return VTO_MISS;
     r=lookup_stmt(x->norm_lookup,norm,nn,out,cap,n);if(r!=VTO_MISS||!fuzzy||!x->fuzzy_lookup)return r;
-    size_t pn=vto_match_prefix(norm,nn);if(!pn)return VTO_MISS;
-    char upper[VTO_KEY_MAX+1];memcpy(upper,norm,pn);upper[pn-1]=(char)((unsigned char)upper[pn-1]+1u);
-    sqlite3_stmt *s=x->fuzzy_lookup;unsigned count=0,matches=0;int rc=SQLITE_DONE;r=VTO_MISS;
-    if(!bindstr(s,1,norm,pn)||!bindstr(s,2,upper,pn)){r=VTO_ERROR;goto done;}
+    if(!vto_fuzzy_setting_valid((unsigned)fuzzy))return VTO_INVALID;
+    unsigned threshold=vto_fuzzy_threshold((unsigned)fuzzy);if(threshold>=100)return VTO_MISS;
+    uint32_t query[VTO_KEY_MAX],candidate[VTO_KEY_MAX];unsigned qn=vto_codepoints(norm,nn,query);if(qn<3)return VTO_MISS;
+    /* Any candidate meeting the threshold must lie in this length interval.
+     * No prefix requirement: missing opening quotes still qualify. */
+    unsigned low=(qn*threshold+99)/100,high=vto_min(VTO_KEY_MAX,qn*100/threshold);
+    sqlite3_stmt *s=x->fuzzy_lookup;unsigned count=0,best_d=0,best_den=0;int rc=SQLITE_DONE;r=VTO_MISS;
+    uint32_t budget=12000000u,decode_budget=4000000u;
+#ifdef VTO_FUZZY_VM_GUARD
+    VtoFuzzyGuard guard={1500,0};sqlite3_progress_handler(x->db,1024,fuzzy_vm_guard,&guard);
+    int bounded_length=1;
+#else
+    int bounded_length=x->fuzzy_indexed;
+#endif
+    if(bounded_length&&(sqlite3_bind_int(s,1,(int)low)!=SQLITE_OK||sqlite3_bind_int(s,2,(int)high)!=SQLITE_OK)){r=VTO_ERROR;goto done;}
     while((rc=sqlite3_step(s))==SQLITE_ROW){
-        if(++count>16){r=VTO_AMBIGUOUS;break;}
+        if(++count>50000){r=VTO_LIMIT;break;}
         const char *key=(const char*)sqlite3_column_text(s,0);int len=sqlite3_column_bytes(s,0);
-        if(!key||len<=0||(unsigned)len>VTO_KEY_MAX||!vto_fuzzy_one(norm,nn,key,(size_t)len))continue;
-        if(++matches>1||sqlite3_column_type(s,2)!=SQLITE_INTEGER||sqlite3_column_int(s,2)!=0){r=VTO_AMBIGUOUS;break;}
-        const char *v=(const char*)sqlite3_column_text(s,1);int vn=sqlite3_column_bytes(s,1);
-        if(!v||vn<=0||(unsigned)vn>VTO_TEXT_MAX||!vto_utf8(v,(size_t)vn)){r=VTO_ERROR;break;}
-        if((size_t)vn>=cap){r=VTO_LIMIT;break;}memcpy(out,v,(size_t)vn);out[vn]=0;*n=(size_t)vn;r=VTO_EXACT;
+        if(!key||len<=0||(unsigned)len>VTO_KEY_MAX){r=VTO_ERROR;break;}
+        if(decode_budget<(unsigned)len){r=VTO_LIMIT;break;}decode_budget-=(unsigned)len;
+        unsigned cn=vto_codepoints(key,(size_t)len,candidate);if(!cn){r=VTO_ERROR;break;}
+        if(cn<low||cn>high)continue;
+        unsigned den=vto_max(qn,cn),cutoff=den*(100-threshold)/100;
+        if(best_den)cutoff=vto_min(cutoff,best_d*den/best_den);
+        unsigned d=vto_edit(query,qn,candidate,cn,cutoff,&budget);
+        if(d==UINT32_MAX){r=VTO_LIMIT;break;}if(d>cutoff)continue;
+        int better=!best_den||d*best_den<best_d*den;
+        int tied=best_den&&d*best_den==best_d*den;
+        if(!better&&!tied)continue;
+        if(better){best_d=d;best_den=den;r=lookup_stmt(x->norm_lookup,key,(size_t)len,out,cap,n);
+            if(r!=VTO_EXACT&&r!=VTO_AMBIGUOUS){if(r==VTO_MISS)r=VTO_ERROR;break;}
+        }else if(r==VTO_EXACT){char other[VTO_TEXT_MAX+1];size_t on=0;
+            int status=lookup_stmt(x->norm_lookup,key,(size_t)len,other,sizeof(other),&on);
+            if(status==VTO_AMBIGUOUS||(status==VTO_EXACT&&(on!=*n||memcmp(out,other,on))))r=VTO_AMBIGUOUS;
+            else if(status!=VTO_EXACT){r=status==VTO_MISS?VTO_ERROR:status;break;}
+        }
     }
     if(rc!=SQLITE_DONE&&rc!=SQLITE_ROW)r=VTO_ERROR;
-done:if(!reset(s))r=VTO_ERROR;if(r!=VTO_EXACT){out[0]=0;*n=0;}return r;
+done:
+#ifdef VTO_FUZZY_VM_GUARD
+    sqlite3_progress_handler(x->db,0,0,0);
+#endif
+    if(!reset(s))r=VTO_ERROR;
+#ifdef VTO_FUZZY_VM_GUARD
+    if(guard.exceeded)r=VTO_LIMIT;
+#endif
+    if(r!=VTO_EXACT){out[0]=0;*n=0;}return r;
 }

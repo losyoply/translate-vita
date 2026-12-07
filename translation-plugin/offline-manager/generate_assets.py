@@ -30,7 +30,7 @@ labels={
     'hook_rule_hint':('規則不是翻譯包；須通過遊戲版本及指令驗證',20),'hook_rule_confirm':('確認規則操作？',28),
     'hook_rule_keep':('保留原始檔及舊規則備份，不修改 taiHEN',20),'hook_rule_restart':('設定於下次遊戲啟動時生效',21),
     'policy_title':('本機翻譯設定',25),'policy_off':('完全停用 Hook',24),'policy_auto':('自動翻譯',24),'policy_manual':('手動翻譯',24),'policy_pause':('暫停查詢',24),
-    'policy_fuzzy':('模糊匹配',24),'policy_yes':('開',24),'policy_no':('關',24),'policy_hint':('模糊需新版索引，可能誤配；設定於重開遊戲生效',20),'policy_saved':('已保存此遊戲設定',21),'policy_bad':('無法保存設定；原資料保留',21),'policy_save':('保存設定',24),
+    'policy_fuzzy':('模糊匹配相似度',24),'policy_yes':('開',24),'policy_no':('關',24),'policy_hint':('相似度越低越易誤配；設定於重開遊戲生效',20),'policy_saved':('已保存此遊戲設定',21),'policy_bad':('無法保存設定；原資料保留',21),'policy_save':('保存設定',24),
     'of_choose':('選擇',24),'of_selected':('已選取',22),
     'of_dir_missing':('找不到匯入資料夾',22),'of_dir_error':('無法掃描資料夾',22),
     'of_no_files':('未找到 JSON 或 SQLite 檔案',22),'of_scan_limit':('檔案數量或名稱超出顯示限制',20),

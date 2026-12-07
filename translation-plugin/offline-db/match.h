@@ -24,15 +24,41 @@ static inline size_t vto_normalize(const char *s,size_t n,char out[VTO_KEY_MAX+1
         space=0;k+=vto_emit(out+k,c);
     }out[k]=0;return k;
 }
-static inline int vto_kana(uint32_t c){return (c>=0x3041&&c<=0x3096)||(c>=0x30a1&&c<=0x30fa);}
-/* Require at least 12 codepoints and exactly one interior kana substitution.
- * Keep first six / last four intact; no numeric, Han, ASCII or punctuation
- * substitutions. A candidate is still not proof of identical meaning. */
-static inline int vto_fuzzy_one(const char *a,size_t an,const char *b,size_t bn){
-    if(!vto_utf8(a,an)||!vto_utf8(b,bn))return 0;
-    size_t i=0,j=0;unsigned pos=0,changed=0,diff=0;
-    while(i<an&&j<bn){uint32_t x=vto_cp(a,an,&i),y=vto_cp(b,bn,&j);if(x!=y){if(++changed>1||pos<6||!vto_kana(x)||!vto_kana(y))return 0;diff=pos;}pos++;}
-    return i==an&&j==bn&&pos>=12&&changed==1&&pos-diff>4;
+/* Same unit-cost normalized Levenshtein metric as LunaTranslator/RapidFuzz,
+ * independently implemented in C. Decode Unicode, not UTF-8 bytes. */
+static inline unsigned vto_codepoints(const char *s,size_t n,uint32_t out[VTO_KEY_MAX]){
+    if(n>VTO_KEY_MAX||!vto_utf8(s,n))return 0;
+    unsigned k=0;for(size_t i=0;i<n;)out[k++]=vto_cp(s,n,&i);return k;
 }
-static inline size_t vto_match_prefix(const char *s,size_t n){size_t i=0;unsigned k=0;while(i<n&&k<6){vto_cp(s,n,&i);k++;}return k==6&&i<n?i:0;}
+static inline unsigned vto_min(unsigned a,unsigned b){return a<b?a:b;}
+static inline unsigned vto_max(unsigned a,unsigned b){return a>b?a:b;}
+/* A banded DP with common prefix/suffix trimming. Return cutoff+1 if above
+ * cutoff, or UINT32_MAX if the deterministic work budget is exhausted. */
+static inline unsigned vto_edit(const uint32_t *a,unsigned an,const uint32_t *b,unsigned bn,unsigned cutoff,uint32_t *budget){
+    while(an&&bn&&*a==*b){a++;b++;an--;bn--;}
+    while(an&&bn&&a[an-1]==b[bn-1]){an--;bn--;}
+    if(!an||!bn)return vto_max(an,bn);
+    if(vto_max(an,bn)-vto_min(an,bn)>cutoff)return cutoff+1;
+    uint16_t r1[VTO_KEY_MAX+1],r2[VTO_KEY_MAX+1],*prev=r1,*cur=r2;
+    unsigned inf=cutoff+1,hi=vto_min(bn,cutoff);
+    for(unsigned j=0;j<=hi;j++)prev[j]=(uint16_t)j;
+    if(hi<bn)prev[hi+1]=(uint16_t)inf;
+    for(unsigned i=1;i<=an;i++){
+        unsigned lo=i>cutoff?i-cutoff:1;hi=vto_min(bn,i+cutoff);
+        if(lo>hi)return inf;
+        if(*budget<hi-lo+1)return UINT32_MAX;
+        *budget-=hi-lo+1;
+        cur[lo-1]=(uint16_t)(lo==1?vto_min(i,inf):inf);
+        unsigned best=cur[lo-1];
+        for(unsigned j=lo;j<=hi;j++){
+            unsigned v=vto_min(prev[j]+1u,cur[j-1]+1u);
+            v=vto_min(v,prev[j-1]+(a[i-1]!=b[j-1]));
+            cur[j]=(uint16_t)vto_min(v,inf);best=vto_min(best,cur[j]);
+        }
+        if(hi<bn)cur[hi+1]=(uint16_t)inf;
+        if(best>cutoff)return inf;
+        uint16_t *tmp=prev;prev=cur;cur=tmp;
+    }
+    return prev[bn];
+}
 #endif
