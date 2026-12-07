@@ -31,16 +31,26 @@ Windows： 在終端機（Terminal）執行 powercfg /change standby-timeout-ac 
 1. 下載並解壓縮 ZIP。開啟 `VitaTranslate.exe`或`VitaTranslate.app`
 
 
-## 3. 設定 API Key 與連線 (使用預翻譯可跳過)
+## 3. 設定 API Key 或 LunaTranslator 翻譯後端 與 設定連線 (使用預翻譯可跳過)
 
 **才知道groq鎖國區...可用自訂api**
 
 - **Groq**：groq每個帳號有免費額度，可以多搞幾個帳號的api新增。會自動輪流使用儲存的api，避免達到分鐘和每日限額
 - **自訂 API**：若無法使用 Groq，可填入其他支援圖片輸入的 OpenAI-compatible API 的 Base URL（例如 `https://example.com/v1`）、完整 Model ID 與 API Key，再按「儲存並使用自訂 API」。
+- **LunaTranslator 翻譯後端**：如果平常有使用 [LunaTranslator](https://github.com/HIllya51/LunaTranslator)，可以直接使用它的 OCR 及翻譯功能。使用時需保持 VitaTranslate 和 LunaTranslator 同時運行。OCR、翻譯模型、API Key 及 Prompt 均在 LunaTranslator 內設定，不需要在 VitaTranslate 重複設定。
+    1. 開啟 LunaTranslator，設定好 OCR、翻譯器及目標語言。
+    2. 在 LunaTranslator 的「設定 → 網路服務」中啟用網路服務（預設 Port：2333）。
+    3. 在 VitaTranslate 電腦端的 API 管理頁面，點選「LunaTranslator 設定」。
+    4. 服務位址填入 `http://127.0.0.1:2333`（若在其他電腦執行，則填入對應的 IP 及 Port）。
+    5. 翻譯器 ID 可留空，或指定想使用的翻譯器。可透過瀏覽器開啟 `http://127.0.0.1:2333/api/list/translator` 查詢 ID。
+    6. 點選「儲存並使用 LunaTranslator」，再依下方步驟完成 PSV 連線設定。
 
-自訂 API 的金鑰與 Groq 分開儲存，可隨時切換回 Groq。自訂 API 不提供 Groq 額度統計及多 Key 輪替，模型與費用以你選擇的服務為準。截圖會傳送至所選的服務。
+感謝 [@kkk33FF](https://github.com/kkk33FF) 提供此功能（[PR #1](https://github.com/losyoply/translate-vita/pull/1)）！
 
-自訂 API可勾「使用 PSV 推理等級」：reasoning_effort 參數會隨 PSV插件上設置的 none/low/medium/high 變化，並覆蓋 JSON 內同名欄位，其餘參數維持原值。預設不勾選，避免不支援此參數的模型報錯。
+
+> 自訂 API 的金鑰與 Groq 分開儲存，可隨時切換回 Groq。自訂 API 不提供 Groq 額度統計及多 Key 輪替，模型與費用以你選擇的服務為準。截圖會傳送至所選的服務。
+
+> 自訂 API可勾「使用 PSV 推理等級」：reasoning_effort 參數會隨 PSV插件上設置的 none/low/medium/high 變化，並覆蓋 JSON 內同名欄位，其餘參數維持原值。預設不勾選，避免不支援此參數的模型報錯。
 
 ![截圖_2026-11-28_中午12.02.50](docs/screenshots/readme/01-api.jpg)
 
@@ -124,3 +134,9 @@ https://www.flamecho.top/p/trans
 mac擋的話隱私權欲安全性可以強制打開
 ![截圖 2026-11-28 清晨5.09.25](docs/screenshots/readme/05-macos-security.png)
 ![截圖 2026-11-28 清晨5.09.52](docs/screenshots/readme/06-macos-security.png)
+
+## Contributors / 貢獻者
+
+- [@kkk33FF](https://github.com/kkk33FF) — LunaTranslator 翻譯後端、本地 OCR 基礎支援、翻譯效能及 Windows 相容性改善（[PR #1](https://github.com/losyoply/translate-vita/pull/1)）。
+
+感謝所有幫忙完善、測試及回報問題的使用者！
