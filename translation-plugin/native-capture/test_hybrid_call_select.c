@@ -1,4 +1,5 @@
 #include "hybrid_call_select.h"
+#include "../offline-db/match.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -13,11 +14,11 @@ static void offer(uint32_t key,const char *s){
 int main(void){
     char wrapped[]="【我々の目的はただひとつ。#n  この新宿区を再生の足がかりとし、#n　汚染を浄化していくことにあります】";
     const char *plain="【我々の目的はただひとつ。この新宿区を再生の足がかりとし、汚染を浄化していくことにあります】";
-    assert(vt_call_unwrap(wrapped,strlen(wrapped))==strlen(plain)&&!strcmp(wrapped,plain));
+    assert(vto_unwrap(wrapped,strlen(wrapped))==strlen(plain)&&!strcmp(wrapped,plain));
     char unknown[]="星野 #Name[1] #next ##n";
-    assert(vt_call_unwrap(unknown,strlen(unknown))==strlen("星野 #Name[1] #next ##n")&&!strcmp(unknown,"星野 #Name[1] #next ##n"));
+    assert(vto_unwrap(unknown,strlen(unknown))==strlen("星野 #Name[1] #next ##n")&&!strcmp(unknown,"星野 #Name[1] #next ##n"));
     char bare[]="台詞#n次の台詞";
-    assert(vt_call_unwrap(bare,strlen(bare))==strlen("台詞次の台詞")&&!strcmp(bare,"台詞次の台詞"));
+    assert(vto_unwrap(bare,strlen(bare))==strlen("台詞次の台詞")&&!strcmp(bare,"台詞次の台詞"));
     puts("CALL line-break cleanup: observed #n, spaces, unknown commands preserved PASS");
     VtCallLearning learn={0};
     assert(vt_call_new(&learn.slot[0],0x101,1));

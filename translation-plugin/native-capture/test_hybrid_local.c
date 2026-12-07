@@ -13,7 +13,7 @@ static uint8_t staging[PREF_PAGE_BYTES*VTC_PANEL_PAGES],panel[sizeof(staging)],a
 int main(void){
     char dir[]="/tmp/vth-local-XXXXXX",path[256],source[256];assert(mkdtemp(dir));snprintf(path,sizeof(path),"%s/index.sqlite",dir);snprintf(source,sizeof(source),"%s/source.json",dir);
     VtoIndex idx={0};assert(vto_create(&idx,path,"PCSG01157")==VTO_EXACT);
-    const char *key="こんにちは！",*text="繁體中文：你好！";
+    char key[]="こんにちは！";const char *text="繁體中文：你好！";
     /* Synthetic flat JSON, UTF-8 BOM, mixed literal/escaped characters,
      * independent newline entry, exact and normalized collision. No real
      * game data. Verify import all the way to the actual subtitle bitmap. */
@@ -37,7 +37,12 @@ int main(void){
     VtoReply before=g.reply;VtoRequest req_before=g.request;
     g.worker.fuzzy=50;
     assert(vth_local_call_match(&g,key,strlen(key)));
-    assert(vth_local_call_match(&g,norm,strlen(norm)));
+    char normal_key[]=" こんにちは!　";
+    assert(vth_local_call_match(&g,normal_key,strlen(normal_key)));
+    char wrapped_key[]="こん#n にちは！";
+    assert(vth_local_call_match(&g,wrapped_key,strlen(wrapped_key))==strlen(key)&&!strcmp(wrapped_key,key));
+    char layout_key[]="こん\nにちは！";
+    assert(vth_local_call_match(&g,layout_key,strlen(layout_key))==strlen(key)&&!strcmp(layout_key,key));
     assert(!vth_local_call_match(&g,"こんにちは",strlen("こんにちは")));
     assert(!vth_local_call_match(&g,"衝突",strlen("衝突")));
     assert(!vth_local_call_match(&g,"選択肢",strlen("選択肢")));

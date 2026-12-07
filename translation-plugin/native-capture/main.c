@@ -969,8 +969,16 @@ static int poll_result(uint32_t job,VthTicket ticket,VthReflow reflow){
 #ifdef VTH_OFFLINE_TRIAL
 /* Single Hook worker owns capture polling, broker/SQLite, source text and
  * staging bitmap. No network or shared renderer operations under I/O locks. */
+#ifdef VTH_GENERIC_HOOKS
+static size_t local_call_match(void *ctx,char *key,size_t n){return vth_local_call_match(ctx,key,n);}
+#endif
 static void local_poll_line(void){
-    size_t n=vth_site_poll(local_latest,sizeof(local_latest));
+    size_t n;
+#ifdef VTH_GENERIC_HOOKS
+    if(vth_call_active())n=vth_call_poll(local_latest,sizeof(local_latest),local_call_match,&local_db);
+    else
+#endif
+    n=vth_site_poll(local_latest,sizeof(local_latest));
     if(!n||n>VTO_SERVICE_KEY||!vto_utf8(local_latest,n))return;
     if(n==local_line_len&&!memcmp(local_line,local_latest,n))return;
     if(sceKernelLockLwMutex(&panel_lock,1,0)<0)return;
@@ -1048,6 +1056,9 @@ static int local_thread(SceSize args,void *argp){
         if(t.id){
 #ifdef VTH_PERSIST
             local_db.worker.fuzzy=query_fuzzy;
+#endif
+#ifdef VTH_GENERIC_HOOKS
+            if(vth_call_active())local_db.worker.fuzzy=0;
 #endif
             VthBitmap b;VthRenderReport rr;
             VthStatus status=vth_local_query(&local_db,t,local_line,local_line_len,p,vth_font_read,0,local_staging,sizeof(local_staging),&b,&rr);

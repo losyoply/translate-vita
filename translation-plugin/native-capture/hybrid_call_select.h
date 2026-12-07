@@ -4,27 +4,6 @@
 #ifndef VT_HYBRID_CALL_SELECT_H
 #define VT_HYBRID_CALL_SELECT_H
 #include "hook_stream.h"
-#include <string.h>
-/* Observed inline #n line-break command. Only try this variant after an
- * unchanged lookup misses. Do not strip names or unknown # commands. */
-static inline int vt_call_space(const char *s,size_t n,size_t i){
-    if(i>=n)return 0;
-    if(s[i]==' '||s[i]=='\t'||s[i]=='\r'||s[i]=='\n')return 1;
-    if(n-i>=3&&(unsigned char)s[i]==0xe3&&(unsigned char)s[i+1]==0x80&&(unsigned char)s[i+2]==0x80)return 3;
-    return 0;
-}
-static inline size_t vt_call_unwrap(char *s,size_t n){
-    size_t w=0;
-    for(size_t i=0;i<n;){
-        if(s[i]=='#'&&i+1<n&&s[i+1]=='n'&&(i==0||s[i-1]!='#')&&
-           (i+2==n||vt_call_space(s,n,i+2)||(unsigned char)s[i+2]>=0x80)){
-            while(w&&((unsigned char)s[w-1]==' '||s[w-1]=='\t'||s[w-1]=='\r'||s[w-1]=='\n'))w--;
-            if(w>=3&&vt_call_space(s,w,w-3)==3)w-=3;
-            i+=2;int k;while((k=vt_call_space(s,n,i))!=0)i+=(size_t)k;
-        }else s[w++]=s[i++];
-    }
-    s[w]=0;return w;
-}
 #define VT_CALL_KIND 2u
 #define VT_CALL_SLOTS 12u
 #define VT_CALL_PROOF 3u

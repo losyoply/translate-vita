@@ -24,6 +24,9 @@ int vto_add(VtoIndex *,const char *key,size_t kn,const char *text,size_t tn);
 int vto_finish(VtoIndex *);
 int vto_open(VtoIndex *,const char *path,const char *title);
 int vto_lookup(VtoIndex *,const char *key,size_t kn,char *out,size_t cap,size_t *n);
+/* Exact/normalized then bounded layout variants. Optional resolved buffer
+ * must have kn+1 bytes; receives the successful key only on VTO_EXACT. */
+int vto_lookup_layout(VtoIndex *,const char *,size_t,char *,size_t,size_t *,char *,size_t *);
 /* Exact first, then normalization, optional bounded normalized Levenshtein.
  * fuzzy=0 off, 1 legacy default, or percentage 50..100. Old normalized
  * indexes need no rebuild; a new length index accelerates candidate reads. */

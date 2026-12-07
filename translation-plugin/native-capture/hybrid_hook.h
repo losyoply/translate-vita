@@ -10,7 +10,7 @@ int vth_site_open(const char *title);
 #ifdef VTH_GENERIC_HOOKS
 /* Experimental Rubi CALL fallback. Worker supplies a read-only exact
  * candidate matcher; no SQLite or renderer in the capture callbacks. */
-typedef int (*VthCallMatch)(void *,const char *,size_t);
+typedef size_t (*VthCallMatch)(void *,char *,size_t);
 int vth_call_active(void);
 size_t vth_call_poll(char *,size_t,VthCallMatch,void *);
 #endif
