@@ -7,6 +7,7 @@
 #include "hook_stream.h"
 #include "hybrid_call_select.h"
 #include "call_event_trial.h"
+#include "call_filter_match.h"
 #include "hook_catalog.h"
 #include "../hook-profiles/custom_profile.h"
 #include "../offline-db/broker_client.h"
@@ -44,6 +45,7 @@ static VjoStreamSnap call_pending[CALL_SLOTS];
 /* The event selector is validated on one build so far. Other CALL titles
  * keep the prior stream selector; native site hooks are unchanged. */
 static unsigned call_events;
+static VtCallFilters call_filters;
 static VeQueue event_queue;
 static VeConsensus event_consensus;
 static VeSingle event_single;
@@ -98,22 +100,16 @@ static unsigned call_open(const char *module,uint32_t base,uint32_t size){
     return call_count;
 }
 int vth_call_active(void){return __atomic_load_n(&call_mode,__ATOMIC_ACQUIRE)!=0;}
-static size_t call_decode(const VjoStreamSnap *s,char *out,size_t cap){
-    size_t n=vjo_hook_decode(s->encoding,s->raw,s->n,out,cap,0);
-    return n?vjo_hook_clean(out,n):0;
-}
-static size_t call_match_text(char *out,size_t n,VthCallMatch match,void *ctx){
-    return n?match(ctx,out,n):0;
+static size_t call_match_snap(const VjoStreamSnap *s,char *out,size_t cap,VthCallMatch match,void *ctx){
+    return vt_call_filter_match(&call_filters,s->raw,s->n,s->encoding,out,cap,match,ctx);
 }
 static size_t call_event_poll(char *out,size_t cap,VthCallMatch match,void *ctx){
     uint32_t now=(uint32_t)(sceKernelGetSystemTimeWide()/1000u);size_t picked_n=0;
     __atomic_store_n(&event_ms,now,__ATOMIC_RELAXED);
     for(unsigned i=0;i<VE_QUEUE&&ve_take(&event_queue,&event_raw);i++){
         if((uint32_t)(now-event_raw.ms)>VE_MAX_AGE)continue;
-        size_t n=vjo_hook_decode(VJO_HOOK_ENC_AUTO,event_raw.raw,event_raw.n,event_key,sizeof(event_key),0);
-        if(!n||n>=sizeof(event_key))continue;
-        n=vjo_hook_clean(event_key,n);if(!n)continue;
-        n=match(ctx,event_key,n);if(!n||n>=cap||n>=VE_TEXT)continue;
+        size_t n=vt_call_filter_match(&call_filters,event_raw.raw,event_raw.n,VJO_HOOK_ENC_AUTO,event_key,sizeof(event_key),match,ctx);
+        if(!n||n>=cap||n>=VE_TEXT)continue;
         ve_single_observe(&event_single,event_raw.caller,event_raw.ms,event_key,(unsigned)n);
         if(ve_consensus(&event_consensus,event_raw.caller,event_raw.ms,event_key,(unsigned)n)){
             memcpy(out,event_key,n);out[n]=0;picked_n=n;
@@ -131,8 +127,7 @@ size_t vth_call_poll(char *out,size_t cap,VthCallMatch match,void *ctx){
         VjoStreamSnap *s=&call_pending[i];
         if(!vjo_stream_read(&call_slots[i],i+1,call_base,s)||s->kind!=VT_CALL_KIND||
            !vt_call_new(&learning.slot[i],s->key,s->seq))continue;
-        size_t n=call_decode(s,out,cap);
-        n=call_match_text(out,n,match,ctx);
+        size_t n=call_match_snap(s,out,cap,match,ctx);
         if(!n)continue;
         uint32_t h=2166136261u;for(size_t j=0;j<n;j++)h=(h^(uint8_t)out[j])*16777619u;
         if(!h)h=1;
@@ -156,7 +151,7 @@ size_t vth_call_poll(char *out,size_t cap,VthCallMatch match,void *ctx){
             vjo_stream_unlock(p);
         }
     }
-    size_t n=call_match_text(out,call_decode(s,out,cap),match,ctx);
+    size_t n=call_match_snap(s,out,cap,match,ctx);
     if(n)seen=s->seq;
     return n;
 }
@@ -245,6 +240,7 @@ int vth_site_open(const char *title){
      * profile or a broker/archive error must not silently bypass validation. */
     int loaded=load_profile(title);
     if(loaded<0){vjo_hook_profile_clear();return VTH_SITE_UNSUPPORTED;}
+    call_filters=vt_call_filters(loaded>0&&!custom?&profile:0);
     unsigned stage=4;
     opened=1;nsites=0;seen=0;sc3_count=0;memset(slots,0,sizeof(slots));memset(&clock,0,sizeof(clock));for(unsigned i=0;i<SITES;i++)sites[i].uid=-1;
     const VjoSc3Pin *pin=vjo_sc3_pin(title);

@@ -5,6 +5,9 @@
 #include <stddef.h>
 #include <stdint.h>
 #define VTH_CAPTURE_CAP 1537u
+/* Worker matcher: ambiguous/error is a terminal rejection, not a miss
+ * to which another lossy filter should be applied. */
+#define VTH_CALL_REJECT SIZE_MAX
 enum {VTH_SITE_OFF=0,VTH_SITE_ACTIVE=1,VTH_SITE_UNSUPPORTED=-1,VTH_SITE_PIN=-2,VTH_SITE_INSTALL=-3,VTH_SITE_BUSY=-4};
 int vth_site_open(const char *title);
 #ifdef VTH_GENERIC_HOOKS

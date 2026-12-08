@@ -1,4 +1,5 @@
 #include "hybrid_local.h"
+#include "hybrid_hook.h"
 #include <string.h>
 
 size_t vth_local_call_match(VtoGameLookup *g,char *key,size_t n){
@@ -7,6 +8,7 @@ size_t vth_local_call_match(VtoGameLookup *g,char *key,size_t n){
     size_t matched=0,resolved=0;
     int rc=vto_lookup_layout(&g->worker.db,key,n,g->worker.out,sizeof(g->worker.out),&matched,key,&resolved);
     memset(g->worker.out,0,sizeof(g->worker.out));
+    if(rc!=VTO_EXACT&&rc!=VTO_MISS)return VTH_CALL_REJECT;
     return rc==VTO_EXACT&&matched>0?resolved:0;
 }
 

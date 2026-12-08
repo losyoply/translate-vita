@@ -1,6 +1,7 @@
 #define _DARWIN_C_SOURCE
 #define _POSIX_C_SOURCE 200809L
 #include "hybrid_local.h"
+#include "hybrid_hook.h"
 #include "hybrid_font.h"
 #include <assert.h>
 #include <stdio.h>
@@ -44,7 +45,7 @@ int main(void){
     char layout_key[]="こん\nにちは！";
     assert(vth_local_call_match(&g,layout_key,strlen(layout_key))==strlen(key)&&!strcmp(layout_key,key));
     assert(!vth_local_call_match(&g,"こんにちは",strlen("こんにちは")));
-    assert(!vth_local_call_match(&g,"衝突",strlen("衝突")));
+    assert(vth_local_call_match(&g,"衝突",strlen("衝突"))==VTH_CALL_REJECT);
     assert(!vth_local_call_match(&g,"選択肢",strlen("選択肢")));
     assert(!vth_local_call_match(&g,"\xff",1));
     assert(!vth_local_call_match(&g,0,0));

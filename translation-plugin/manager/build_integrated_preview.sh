@@ -66,6 +66,7 @@ if [[ "${VT_RELEASE_RC:-0}" == 1 ]]; then
   if [[ "${VT_RELEASE_BETA6:-0}" == 1 ]]; then ver=01.05; name=VitaTranslate-Beta6.vpk; fi
   if [[ "${VT_RELEASE_BETA7:-0}" == 1 ]]; then ver=01.09; name=VitaTranslate-Beta7.vpk; fi
   if [[ "${VT_RELEASE_BETA8_INTEGRATION:-0}" == 1 ]]; then ver=01.12; name=VitaTranslate-Beta8-Integration-Test.vpk; fi
+  if [[ "${VT_RELEASE_BETA8_FILTERS:-0}" == 1 ]]; then ver=01.13; name=VitaTranslate-Beta8-CALL-Filters-Test.vpk; fi
   vita-mksfoex -s TITLE_ID=VTTR00001 -s APP_VER="$ver" 'Vita Translate' "$OUT/param.sfo"
   vita-pack-vpk -s "$OUT/param.sfo" -b "$OUT/eboot.bin" -a "$OUT/build/icon0.png=sce_sys/icon0.png" "${catalog_assets[@]}" -a "$VT_RC_PLUGIN=rc/plugin.suprx" -a "$VT_RC_BROKER=rc/broker.skprx" "$OUT/$name"
 else
