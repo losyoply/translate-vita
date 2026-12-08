@@ -298,6 +298,7 @@ static void offline_file_size(char *s,size_t cap,uint64_t n){
 }
 static Label hook_status(const char *title){
     if(!strcmp(title,"PCSG01157"))return ml_of_hook_ok;
+    if(!strcmp(title,"PCSG00491"))return ml_of_hook_candidate;
 #ifdef VOU_HOOK_CATALOG
     const VtHookEntry *entry=vt_hook_find(title);
     if(entry&&(entry->ported||entry->verified))return ml_of_hook_candidate;

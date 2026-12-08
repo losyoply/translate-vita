@@ -18,6 +18,7 @@ hook_src=("$HERE/hybrid_hook.c")
 hook_flags=()
 if [[ -n "${VT_HOOK_CATALOG_DIR:-}" ]]; then
   test -f "$VT_HOOK_CATALOG_DIR/hook_catalog.h"
+  python3 "$HERE/../../scripts/make_stride_glyph_map.py" --out "$OUT/stride_glyph_map.h"
   revision=$(sed -n 's/^#define VT_HOOK_REVISION "\([0-9a-f]*\)"$/\1/p' "$VT_HOOK_CATALOG_DIR/hook_catalog.h")
   [[ "$revision" =~ ^[0-9a-f]{64}$ ]]
   hook_src=("$HERE/hybrid_hook_generic.c" "$R/core/hook_profile.c" "$R/core/hook_sc3.c")
