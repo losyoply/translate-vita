@@ -979,6 +979,20 @@ static void local_poll_line(void){
     else
 #endif
     n=vth_site_poll(local_latest,sizeof(local_latest));
+#ifdef VTH_GENERIC_HOOKS
+    if(n==VTH_CALL_REJECT){
+        /* A new undecodable fixed record must not re-query or publish
+         * the previous line. Retain any already displayed subtitle. */
+        if(sceKernelLockLwMutex(&panel_lock,1,0)>=0){
+            local_line_len=0;
+            if(local_line_id!=UINT32_MAX)vth_dialogue(&hybrid,++local_line_id);
+            hybrid.hook_due=0;
+            __atomic_store_n(&hook_has_line,0,__ATOMIC_RELEASE);
+            sceKernelUnlockLwMutex(&panel_lock,1);
+        }
+        return;
+    }
+#endif
     if(!n||n>VTO_SERVICE_KEY||!vto_utf8(local_latest,n))return;
     if(n==local_line_len&&!memcmp(local_line,local_latest,n))return;
     if(sceKernelLockLwMutex(&panel_lock,1,0)<0)return;
@@ -1047,7 +1061,7 @@ static int local_thread(SceSize args,void *argp){
 #endif
         if(local_snapshot(&p)&&sceKernelLockLwMutex(&panel_lock,1,0)>=0){
             int manual=__atomic_exchange_n(&hook_request,0,__ATOMIC_ACQ_REL)!=0;
-            if(vth_skip_ready(&local_skip,(uint64_t)sceKernelGetSystemTimeWide(),manual))t=vth_hook_take(&hybrid,manual);
+            if(local_line_len&&vth_skip_ready(&local_skip,(uint64_t)sceKernelGetSystemTimeWide(),manual))t=vth_hook_take(&hybrid,manual);
 #ifdef VTH_PERSIST
             query_fuzzy=__atomic_load_n(&hook_fuzzy,__ATOMIC_ACQUIRE);
 #endif

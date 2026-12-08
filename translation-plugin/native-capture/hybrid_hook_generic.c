@@ -8,6 +8,8 @@
 #include "hybrid_call_select.h"
 #include "call_event_trial.h"
 #include "call_filter_match.h"
+#include "stride_record.h"
+#include "stride_glyph_map.h"
 #include "hook_catalog.h"
 #include "../hook-profiles/custom_profile.h"
 #include "../offline-db/broker_client.h"
@@ -52,6 +54,8 @@ static VeSingle event_single;
 static VeEvent event_raw;
 static char event_key[VTH_CAPTURE_CAP];
 static uint32_t event_ms;
+static unsigned stride_mode,stride_seen;
+static VtsrLatest stride_latest;
 static void call_hit(const void *ptr,size_t written,int mem,uint32_t caller){
     const uint8_t *p=ptr;
     if(!__atomic_load_n(&live,__ATOMIC_ACQUIRE)||!p||written<4||
@@ -67,7 +71,7 @@ static void call_hit(const void *ptr,size_t written,int mem,uint32_t caller){
 #define C_LEAVE() __atomic_sub_fetch(&callbacks,1,__ATOMIC_RELEASE)
 #define C_RET() ((uint32_t)(uintptr_t)__builtin_return_address(0))
 #define C_COPY(name,idx,typ,ismem) \
-static void *name(void *d,const void *s,typ n){C_ENTER();void *r=TAI_CONTINUE(void*,call_ref[idx],d,s,n);call_hit(d,n,ismem,C_RET());C_LEAVE();return r;}
+static void *name(void *d,const void *s,typ n){C_ENTER();void *r=TAI_CONTINUE(void*,call_ref[idx],d,s,n);uint32_t caller=C_RET();if(stride_mode){if(idx==C_MEMCPY&&__atomic_load_n(&live,__ATOMIC_ACQUIRE)&&caller>=call_base&&caller-call_base==VTSR_CALLER&&VTSR_CALLER<call_size)vtsr_offer(&stride_latest,d,n);}else call_hit(d,n,ismem,caller);C_LEAVE();return r;}
 C_COPY(c_memcpy,C_MEMCPY,size_t,1)
 C_COPY(c_memmove,C_MEMMOVE,size_t,1)
 C_COPY(c_clib_memcpy,C_CLIB_MEMCPY,SceSize,1)
@@ -94,6 +98,7 @@ static unsigned call_open(const char *module,uint32_t base,uint32_t size){
     call_count=0;call_base=base;call_size=size;
     for(unsigned i=0;i<CALL_SLOTS;i++)call_slots[i].kind=2u;
     for(unsigned i=0;i<C_IMPORTS;i++){
+        if(stride_mode&&i!=C_MEMCPY){call_uid[i]=-1;continue;}
         call_uid[i]=taiHookFunctionImport(&call_ref[i],module,call_imports[i].lib,call_imports[i].nid,call_imports[i].fn);
         if(call_uid[i]>=0)call_count++;
     }
@@ -121,6 +126,15 @@ static size_t call_event_poll(char *out,size_t cap,VthCallMatch match,void *ctx)
 size_t vth_call_poll(char *out,size_t cap,VthCallMatch match,void *ctx){
     if(!out||cap<VTH_CAPTURE_CAP||!match||!vth_call_active()||
        !__atomic_load_n(&live,__ATOMIC_ACQUIRE))return 0;
+    if(stride_mode){
+        uint16_t words[VTSR_WORDS];unsigned used=0;
+        int r=vtsr_take(&stride_latest,&stride_seen,words);
+        if(!r)return 0;
+        if(r<0||vtsr_parse(words,VTSR_WORDS,vt_stride_map,sizeof(vt_stride_map)/sizeof(vt_stride_map[0]),out,(unsigned)cap,&used)!=VTSR_OK)return VTH_CALL_REJECT;
+        /* Known caller, not a discovery candidate. Let the existing
+         * worker perform exact/normalized/layout lookup and miss handling. */
+        return strlen(out);
+    }
     if(call_events)return call_event_poll(out,cap,match,ctx);
     VtCallCandidate candidates[CALL_SLOTS]={0};
     for(unsigned i=0;i<CALL_SLOTS;i++){
@@ -241,6 +255,7 @@ int vth_site_open(const char *title){
     int loaded=load_profile(title);
     if(loaded<0){vjo_hook_profile_clear();return VTH_SITE_UNSUPPORTED;}
     call_filters=vt_call_filters(loaded>0&&!custom?&profile:0);
+    stride_mode=0;stride_seen=0;memset(&stride_latest,0,sizeof(stride_latest));
     unsigned stage=4;
     opened=1;nsites=0;seen=0;sc3_count=0;memset(slots,0,sizeof(slots));memset(&clock,0,sizeof(clock));for(unsigned i=0;i<SITES;i++)sites[i].uid=-1;
     const VjoSc3Pin *pin=vjo_sc3_pin(title);
@@ -272,6 +287,7 @@ int vth_site_open(const char *title){
     if(!nsites){
         /* Preserve explicit custom-rule failures; automatic CALL fallback
          * is for built-in or missing rules, after native site checks. */
+        stride_mode=!custom&&vtsr_identity(title,appv,t.module_nid)&&VTSR_CALLER<size;
         if(!custom&&appv&&call_open(t.name,base,size)){
             __atomic_store_n(&call_mode,1,__ATOMIC_RELEASE);
             __atomic_store_n(&live,1,__ATOMIC_RELEASE);return VTH_SITE_ACTIVE;
