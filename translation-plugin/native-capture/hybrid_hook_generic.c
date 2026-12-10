@@ -8,6 +8,7 @@
 #include "hybrid_call_select.h"
 #include "call_event_trial.h"
 #include "call_filter_match.h"
+#include "voice_frame.h"
 #include "stride_record.h"
 #include "stride_glyph_map.h"
 #include "hook_catalog.h"
@@ -55,33 +56,41 @@ static VeEvent event_raw;
 static char event_key[VTH_CAPTURE_CAP];
 static uint32_t event_ms;
 static unsigned stride_mode,stride_seen;
+static unsigned voice_mode;
 static VtsrLatest stride_latest;
-static void call_hit(const void *ptr,size_t written,int mem,uint32_t caller){
+static void call_hit(const void *ptr,size_t written,int mem,uint32_t caller,unsigned kind){
     const uint8_t *p=ptr;
+    unsigned encoding=VJO_HOOK_ENC_AUTO;
     if(!__atomic_load_n(&live,__ATOMIC_ACQUIRE)||!p||written<4||
        (mem&&written>VJO_STREAM_RAW)||caller<call_base||caller-call_base>=call_size)return;
+    /* The voice tag contains an interior NUL. Slice only a complete record
+     * from this verified memcpy caller before the generic NUL scan. */
+    if(voice_mode&&mem&&kind==C_MEMCPY&&caller-call_base==VTV_CALLER){
+        unsigned off=0,len=0;
+        if(vtv_frame(p,written,&off,&len)){p+=off;written=len;encoding=VJO_HOOK_ENC_CP932;}
+    }
     unsigned lim=written>VJO_STREAM_RAW?VJO_STREAM_RAW:(unsigned)written,n=0;
     while(n<lim&&p[n])n++;
     if(n<4||(!mem&&n==lim)||!vjo_place_text_prefilter(p,n))return;
     if(vjo_place_pointer_array(p,n)||(mem&&n<lim&&vjo_place_pointer_array(p,lim)))return;
     if(call_events)ve_offer(&event_queue,caller-call_base,__atomic_load_n(&event_ms,__ATOMIC_RELAXED),p,n);
-    else vjo_stream_offer_caller(call_slots,CALL_SLOTS,&call_clock,caller,p,n,VJO_HOOK_ENC_AUTO);
+    else vjo_stream_offer_caller(call_slots,CALL_SLOTS,&call_clock,caller,p,n,encoding);
 }
 #define C_ENTER() __atomic_add_fetch(&callbacks,1,__ATOMIC_ACQUIRE)
 #define C_LEAVE() __atomic_sub_fetch(&callbacks,1,__ATOMIC_RELEASE)
 #define C_RET() ((uint32_t)(uintptr_t)__builtin_return_address(0))
 #define C_COPY(name,idx,typ,ismem) \
-static void *name(void *d,const void *s,typ n){C_ENTER();void *r=TAI_CONTINUE(void*,call_ref[idx],d,s,n);uint32_t caller=C_RET();if(stride_mode){if(idx==C_MEMCPY&&__atomic_load_n(&live,__ATOMIC_ACQUIRE)&&caller>=call_base&&caller-call_base==VTSR_CALLER&&VTSR_CALLER<call_size)vtsr_offer(&stride_latest,d,n);}else call_hit(d,n,ismem,caller);C_LEAVE();return r;}
+static void *name(void *d,const void *s,typ n){C_ENTER();void *r=TAI_CONTINUE(void*,call_ref[idx],d,s,n);uint32_t caller=C_RET();if(stride_mode){if(idx==C_MEMCPY&&__atomic_load_n(&live,__ATOMIC_ACQUIRE)&&caller>=call_base&&caller-call_base==VTSR_CALLER&&VTSR_CALLER<call_size)vtsr_offer(&stride_latest,d,n);}else call_hit(d,n,ismem,caller,idx);C_LEAVE();return r;}
 C_COPY(c_memcpy,C_MEMCPY,size_t,1)
 C_COPY(c_memmove,C_MEMMOVE,size_t,1)
 C_COPY(c_clib_memcpy,C_CLIB_MEMCPY,SceSize,1)
 #define C_STRN(name,idx,typ) \
-static char *name(char *d,const char *s,typ n){C_ENTER();char *r=TAI_CONTINUE(char*,call_ref[idx],d,s,n);call_hit(d,n,0,C_RET());C_LEAVE();return r;}
+static char *name(char *d,const char *s,typ n){C_ENTER();char *r=TAI_CONTINUE(char*,call_ref[idx],d,s,n);call_hit(d,n,0,C_RET(),idx);C_LEAVE();return r;}
 C_STRN(c_strncpy,C_STRNCPY,size_t)
 C_STRN(c_clib_strncpy,C_CLIB_STRNCPY,SceSize)
-static char *c_strcpy(char *d,const char *s){C_ENTER();char *r=TAI_CONTINUE(char*,call_ref[C_STRCPY],d,s);call_hit(d,VJO_STREAM_RAW,0,C_RET());C_LEAVE();return r;}
-static SceSize c_strlcpy(char *d,const char *s,SceSize cap){C_ENTER();SceSize r=TAI_CONTINUE(SceSize,call_ref[C_STRLCPY],d,s,cap);if(cap)call_hit(d,r<cap?r+1:cap,0,C_RET());C_LEAVE();return r;}
-static SceSize c_strnlen(const char *s,SceSize max){C_ENTER();SceSize r=TAI_CONTINUE(SceSize,call_ref[C_STRNLEN],s,max);if(r<max)call_hit(s,r+1,0,C_RET());C_LEAVE();return r;}
+static char *c_strcpy(char *d,const char *s){C_ENTER();char *r=TAI_CONTINUE(char*,call_ref[C_STRCPY],d,s);call_hit(d,VJO_STREAM_RAW,0,C_RET(),C_STRCPY);C_LEAVE();return r;}
+static SceSize c_strlcpy(char *d,const char *s,SceSize cap){C_ENTER();SceSize r=TAI_CONTINUE(SceSize,call_ref[C_STRLCPY],d,s,cap);if(cap)call_hit(d,r<cap?r+1:cap,0,C_RET(),C_STRLCPY);C_LEAVE();return r;}
+static SceSize c_strnlen(const char *s,SceSize max){C_ENTER();SceSize r=TAI_CONTINUE(SceSize,call_ref[C_STRNLEN],s,max);if(r<max)call_hit(s,r+1,0,C_RET(),C_STRNLEN);C_LEAVE();return r;}
 static const struct{uint32_t lib,nid;const void *fn;} call_imports[C_IMPORTS]={
     {0xBE43BB07u,0x7205BFDBu,c_memcpy},{0xBE43BB07u,0x85B924B7u,c_strcpy},
     {0xBE43BB07u,0x9F87712Du,c_strncpy},{0xBE43BB07u,0xAF5C218Du,c_memmove},
@@ -255,7 +264,7 @@ int vth_site_open(const char *title){
     int loaded=load_profile(title);
     if(loaded<0){vjo_hook_profile_clear();return VTH_SITE_UNSUPPORTED;}
     call_filters=vt_call_filters(loaded>0&&!custom?&profile:0);
-    stride_mode=0;stride_seen=0;memset(&stride_latest,0,sizeof(stride_latest));
+    voice_mode=0;stride_mode=0;stride_seen=0;memset(&stride_latest,0,sizeof(stride_latest));
     unsigned stage=4;
     opened=1;nsites=0;seen=0;sc3_count=0;memset(slots,0,sizeof(slots));memset(&clock,0,sizeof(clock));for(unsigned i=0;i<SITES;i++)sites[i].uid=-1;
     const VjoSc3Pin *pin=vjo_sc3_pin(title);
@@ -288,6 +297,7 @@ int vth_site_open(const char *title){
         /* Preserve explicit custom-rule failures; automatic CALL fallback
          * is for built-in or missing rules, after native site checks. */
         stride_mode=!custom&&vtsr_identity(title,appv,t.module_nid)&&VTSR_CALLER<size;
+        voice_mode=!custom&&vtv_identity(title,appv,t.module_nid)&&VTV_CALLER<size;
         if(!custom&&appv&&call_open(t.name,base,size)){
             __atomic_store_n(&call_mode,1,__ATOMIC_RELEASE);
             __atomic_store_n(&live,1,__ATOMIC_RELEASE);return VTH_SITE_ACTIVE;
