@@ -89,6 +89,9 @@ Windows： 在終端機（Terminal）執行 powercfg /change standby-timeout-ac 
 ### 翻譯包
 https://www.flamecho.top/p/trans
 使用了這位老師的預翻譯檔案測試><我只測試了sqlite檔案，json還沒有試過不知道能不能正常跑
+- 把sqlite檔案直接放在ux0:data/VitaTranslateOffline/import 的話，可以在插件里面按新增翻译包（他会自动建立索引到ux0:data/VitaTranslateOffline/index里面） 但用psv建立會很慢，建议用电脑工作台建立索引後直接放到 ux0:data/VitaTranslateOffline/index。里面正确有东西的话应该会看到已匯入的翻译包n个（？）
+<img width="1061" height="574" alt="截圖 2026-12-13 凌晨3 53 51" src="https://github.com/user-attachments/assets/ed3ba2a3-29e8-440b-92b8-d27f168caf2d" />
+
 <img width="960" height="544" alt="2026-12-07-041029" src="https://github.com/user-attachments/assets/9d458e1e-7462-4fc1-bf07-3bd4a9113b1b" />
 <img width="960" height="544" alt="IMG_4537" src="https://github.com/user-attachments/assets/a3d6b2ad-f6c5-46e8-a11b-3f63fb5c9381" />
 #### 記得要按”選用翻譯包“
