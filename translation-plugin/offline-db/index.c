@@ -214,6 +214,8 @@ int vto_lookup_match(VtoIndex *x,const char *k,size_t kn,char *out,size_t cap,si
     if(!vto_fuzzy_setting_valid((unsigned)fuzzy))return VTO_INVALID;
     unsigned threshold=vto_fuzzy_threshold((unsigned)fuzzy);if(threshold>=100)return VTO_MISS;
     uint32_t query[VTO_KEY_MAX],candidate[VTO_KEY_MAX];unsigned qn=vto_codepoints(norm,nn,query);if(qn<3)return VTO_MISS;
+    uint16_t freq[VTO_FREQ_BUCKETS];vto_freq_init(freq,query,qn);
+    VtoWordPattern word;vto_word_init(&word,query,qn);
     /* Any candidate meeting the threshold must lie in this length interval.
      * No prefix requirement: missing opening quotes still qualify. */
     unsigned low=(qn*threshold+99)/100,high=vto_min(VTO_KEY_MAX,qn*100/threshold);
@@ -235,7 +237,8 @@ int vto_lookup_match(VtoIndex *x,const char *k,size_t kn,char *out,size_t cap,si
         if(cn<low||cn>high)continue;
         unsigned den=vto_max(qn,cn),cutoff=den*(100-threshold)/100;
         if(best_den)cutoff=vto_min(cutoff,best_d*den/best_den);
-        unsigned d=vto_edit(query,qn,candidate,cn,cutoff,&budget);
+        if(!vto_freq_possible(freq,qn,candidate,cn,cutoff))continue;
+        unsigned d=word.n?vto_word_edit(&word,candidate,cn,cutoff,&budget):vto_edit(query,qn,candidate,cn,cutoff,&budget);
         if(d==UINT32_MAX){r=VTO_LIMIT;break;}if(d>cutoff)continue;
         int better=!best_den||d*best_den<best_d*den;
         int tied=best_den&&d*best_den==best_d*den;
