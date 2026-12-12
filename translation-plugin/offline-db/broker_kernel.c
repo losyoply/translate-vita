@@ -14,7 +14,7 @@
 
 enum { FREE, PREP, QUEUED, RUNNING, DONE, COPYING, REAPING, ABANDONED, STOPPING };
 static unsigned phase,stop;
-static SceUID event=-1,thread=-1;
+static SceUID event=-1,done_event=-1,thread=-1;
 static int caller,caller_thread,owner_thread;
 static VtbState session;
 static VtbPrefsRequest request;
@@ -61,7 +61,7 @@ static int worker(SceSize args,void *arg){(void)args;(void)arg;
          * identity; never overwrite a reply in COPYING. */
         if(change(DONE,REAPING)){
             if(!thread_alive(caller,caller_thread)){close_session();memset(&reply,0,sizeof(reply));put(&phase,FREE);}
-            else put(&phase,DONE);
+            else {put(&phase,DONE);ksceKernelSetEventFlag(done_event,1);}
         }
         if(!change(QUEUED,RUNNING))continue;
         char title[32];
@@ -74,7 +74,7 @@ static int worker(SceSize args,void *arg){(void)args;(void)arg;
              * open, so abandoned work cannot leave a retained handle. */
             if(!prefs)close_session();
             memset(&reply,0,sizeof(reply));put(&phase,FREE);
-        }
+        }else ksceKernelSetEventFlag(done_event,1);
     }
     close_session();return 0;
 }
@@ -105,32 +105,40 @@ int vtoBrokerCall(const VtbRequest *q,VtbReply *out){
     memset(&request,0,sizeof(request));
     if(!q||!out||ksceKernelMemcpyUserToKernel(&request.header,q,sizeof(request.header))<0){rc=VTB_INVALID;put(&phase,FREE);goto end;}
     if(request.header.op==VTB_PREFS_SET&&ksceKernelMemcpyUserToKernel(request.fields,(const unsigned char*)q+sizeof(request.header),sizeof(request.fields))<0){rc=VTB_INVALID;put(&phase,FREE);goto end;}
-    caller=pid;caller_thread=ksceKernelGetThreadId();put(&phase,QUEUED);
+    caller=pid;caller_thread=ksceKernelGetThreadId();
+    /* Clear only our completion flag before publishing the next request. */
+    ksceKernelClearEventFlag(done_event,0);put(&phase,QUEUED);
     if(ksceKernelSetEventFlag(event,1)<0){if(change(QUEUED,FREE)){rc=VTB_IO;goto end;}}
     uint64_t start=ksceKernelGetSystemTimeWide();
     for(;;){
         unsigned p=get(&phase);
         if(p==DONE&&change(DONE,COPYING)){rc=ksceKernelMemcpyKernelToUser(out,&reply,sizeof(reply))<0?VTB_INVALID:0;put(&phase,FREE);break;}
         if(p==FREE||p==STOPPING){rc=VTB_STALE;break;}
-        if(ksceKernelGetSystemTimeWide()-start>=2000000u){
+        uint64_t elapsed=ksceKernelGetSystemTimeWide()-start;
+        if(elapsed>=2000000u){
             if(change(QUEUED,FREE)||change(RUNNING,ABANDONED)){rc=VTB_TIMEOUT;break;}
             /* Worker raced to DONE, collect it rather than orphaning it. */
             ksceKernelDelayThread(1000);continue;
         }
-        ksceKernelDelayThread(1000);
+        /* Wake immediately on completion. A bounded watchdog also handles
+         * missed/spurious notifications without changing the 2s deadline.
+         * The atomic phase, not the event bit, authorizes copying. */
+        SceUInt wait=(SceUInt)(2000000u-elapsed);if(wait>10000u)wait=10000u;
+        ksceKernelWaitEventFlag(done_event,1,SCE_EVENT_WAITOR|SCE_EVENT_WAITCLEAR_PAT,0,&wait);
     }
 end: EXIT_SYSCALL(state);return rc;
 }
 
 int module_start(SceSize args,void *arg){(void)args;(void)arg;vtb_init(&session);put(&stop,0);put(&phase,FREE);
     event=ksceKernelCreateEventFlag("vtOfflineFile",0,0,0);if(event<0)return SCE_KERNEL_START_FAILED;
+    done_event=ksceKernelCreateEventFlag("vtOfflineDone",0,0,0);if(done_event<0){ksceKernelDeleteEventFlag(event);event=-1;return SCE_KERNEL_START_FAILED;}
     thread=ksceKernelCreateThread("vtOfflineRead",worker,0x60,16*1024,0,0,0);
-    if(thread<0||ksceKernelStartThread(thread,0,0)<0){if(thread>=0)ksceKernelDeleteThread(thread);ksceKernelDeleteEventFlag(event);thread=event=-1;return SCE_KERNEL_START_FAILED;}
+    if(thread<0||ksceKernelStartThread(thread,0,0)<0){if(thread>=0)ksceKernelDeleteThread(thread);ksceKernelDeleteEventFlag(done_event);ksceKernelDeleteEventFlag(event);thread=event=done_event=-1;return SCE_KERNEL_START_FAILED;}
     return SCE_KERNEL_START_SUCCESS;
 }
 int module_stop(SceSize args,void *arg){(void)args;(void)arg;
     if(get(&phase)!=STOPPING&&!change(FREE,STOPPING))return SCE_KERNEL_STOP_FAIL;
     put(&stop,1);ksceKernelSetEventFlag(event,1);
     SceUInt timeout=3000000;if(ksceKernelWaitThreadEnd(thread,0,&timeout)<0)return SCE_KERNEL_STOP_FAIL;
-    ksceKernelDeleteThread(thread);ksceKernelDeleteEventFlag(event);thread=event=-1;return SCE_KERNEL_STOP_SUCCESS;
+    ksceKernelDeleteThread(thread);ksceKernelDeleteEventFlag(done_event);ksceKernelDeleteEventFlag(event);thread=event=done_event=-1;return SCE_KERNEL_STOP_SUCCESS;
 }

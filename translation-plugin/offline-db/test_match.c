@@ -13,8 +13,29 @@ static void expect(VtoIndex *x,const char *s,int fuzzy,int r,const char *t){char
 /* Independent, unbanded reference for exhaustive small cases. */
 static unsigned ref_edit(const uint32_t *a,unsigned an,const uint32_t *b,unsigned bn){unsigned r[9][9];for(unsigned i=0;i<=an;i++)r[i][0]=i;for(unsigned j=0;j<=bn;j++)r[0][j]=j;for(unsigned i=1;i<=an;i++)for(unsigned j=1;j<=bn;j++)r[i][j]=vto_min(vto_min(r[i-1][j]+1,r[i][j-1]+1),r[i-1][j-1]+(a[i-1]!=b[j-1]));return r[an][bn];}
 static void metric_test(void){uint32_t a[8],b[8],seed=7;for(unsigned k=0;k<20000;k++){unsigned an=k%9,bn=(k/9)%9;for(unsigned i=0;i<an;i++){seed=seed*1664525u+1013904223u;a[i]=0x3042+(seed>>28)%4;}for(unsigned i=0;i<bn;i++){seed=seed*1664525u+1013904223u;b[i]=0x3042+(seed>>28)%4;}unsigned d=ref_edit(a,an,b,bn);for(unsigned cut=0;cut<=8;cut++){uint32_t budget=1000;unsigned got=vto_edit(a,an,b,bn,cut,&budget);assert(d<=cut?got==d:got>cut);}}uint32_t budget=0;a[0]=1;b[0]=2;assert(vto_edit(a,1,b,1,1,&budget)==UINT32_MAX);}
+/* Compare the optimized path with the original banded implementation at
+ * every cutoff, including 32-bit word boundary, repeated and colliding
+ * Unicode characters, empty candidates, and long candidate strings. */
+static void fast_metric_test(void){
+    uint32_t a[64],b[100],seed=19;
+    for(unsigned k=0;k<12000;k++){
+        unsigned an=1+k%64,bn=(k/64)%101;
+        for(unsigned i=0;i<an;i++){seed=seed*1664525u+1013904223u;a[i]=0x3042+(seed>>24)%((k&1)?4:200);}
+        for(unsigned i=0;i<bn;i++){seed=seed*1664525u+1013904223u;b[i]=(i<an&&(seed&3))?a[i]:0x3042+(seed>>24)%200;}
+        if(!(k%13))for(unsigned i=0;i<bn;i++)b[i]=0x1f600+(i%3);
+        uint32_t budget=100000;unsigned d=vto_edit(a,an,b,bn,vto_max(an,bn),&budget);
+        assert(d!=UINT32_MAX);
+        uint16_t h[VTO_FREQ_BUCKETS];vto_freq_init(h,a,an);VtoWordPattern p;vto_word_init(&p,a,an);
+        for(unsigned cut=0;cut<=vto_max(an,bn);cut++){
+            if(d<=cut)assert(vto_freq_possible(h,an,b,bn,cut));
+            if(p.n){budget=1000;unsigned got=vto_word_edit(&p,b,bn,cut,&budget);assert(d<=cut?got==d:got>cut);}
+        }
+    }
+    uint32_t q[]={0x3042,0x3042,0x1f600},c[]={0x3042,0x1f600,0x3042};
+    VtoWordPattern p;vto_word_init(&p,q,3);uint32_t budget=2;assert(vto_word_edit(&p,c,3,2,&budget)==UINT32_MAX);
+}
 int main(void){char dir[]="/tmp/vto-match-XXXXXX",p[256];assert(mkdtemp(dir));snprintf(p,sizeof(p),"%s/index.sqlite",dir);VtoIndex x={0};assert(vto_create(&x,p,"PCSG01157")==VTO_EXACT);
-    metric_test();
+    metric_test();fast_metric_test();
     assert(vto_fuzzy_step(0,1)==85&&vto_fuzzy_step(1,-1)==80&&vto_fuzzy_step(50,-1)==0&&vto_fuzzy_step(95,1)==100&&vto_fuzzy_step(100,1)==0&&vto_fuzzy_step(0,-1)==100);
     add(&x,"　ＡＢＣ！  ","寬字");add(&x,"衝突 Ａ","甲");add(&x,"衝突 A","乙");add(&x,"今日は本当にたのしい日ですね。","今天真開心。");add(&x,"あいうえおかきくけこさしすせそ","甲");add(&x,"あいうえおかぎくけこさしすせそ","乙");
     add(&x,"「おはようございます」","早安");add(&x,"「今日はとてもいい天気ですね」","天氣很好");

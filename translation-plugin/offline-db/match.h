@@ -90,6 +90,56 @@ static inline unsigned vto_codepoints(const char *s,size_t n,uint32_t out[VTO_KE
 }
 static inline unsigned vto_min(unsigned a,unsigned b){return a<b?a:b;}
 static inline unsigned vto_max(unsigned a,unsigned b){return a>b?a:b;}
+/* A conservative multiset bound: one edit can repair at most one missing
+ * or extra character. Hash collisions only INCREASE overlap, so rejecting
+ * on this bound cannot discard a valid candidate. Fixed memory on Vita. */
+#define VTO_FREQ_BUCKETS 128u
+static inline unsigned vto_freq_bucket(uint32_t cp){return (unsigned)((cp^(cp>>7)^(cp>>14))&(VTO_FREQ_BUCKETS-1u));}
+static inline void vto_freq_init(uint16_t h[VTO_FREQ_BUCKETS],const uint32_t *q,unsigned n){
+    memset(h,0,VTO_FREQ_BUCKETS*sizeof(*h));
+    for(unsigned i=0;i<n;i++)h[vto_freq_bucket(q[i])]++;
+}
+static inline int vto_freq_possible(const uint16_t h[VTO_FREQ_BUCKETS],unsigned qn,const uint32_t *c,unsigned cn,unsigned cutoff){
+    unsigned den=vto_max(qn,cn);if(cutoff>=den)return 1;
+    unsigned need=den-cutoff;if(need>vto_min(qn,cn))return 0;
+    uint16_t remain[VTO_FREQ_BUCKETS];memcpy(remain,h,sizeof(remain));
+    unsigned overlap=0;
+    for(unsigned i=0;i<cn;i++){
+        unsigned k=vto_freq_bucket(c[i]);if(remain[k]){remain[k]--;if(++overlap>=need)return 1;}
+        if(overlap+cn-i-1<need)return 0;
+    }
+    return 0;
+}
+/* Myers single-word Levenshtein. Use a native 32-bit word for ARMv7;
+ * build exact Unicode character masks once per query, not per candidate.
+ * The hash table resolves collisions by comparing the original codepoint. */
+#define VTO_WORD_SLOTS 64u
+typedef struct {uint32_t cp[VTO_WORD_SLOTS],mask[VTO_WORD_SLOTS];unsigned n;} VtoWordPattern;
+static inline unsigned vto_word_slot(const VtoWordPattern *p,uint32_t cp){
+    unsigned i=vto_freq_bucket(cp)&(VTO_WORD_SLOTS-1u);
+    while(p->mask[i]&&p->cp[i]!=cp)i=(i+1u)&(VTO_WORD_SLOTS-1u);
+    return i;
+}
+static inline void vto_word_init(VtoWordPattern *p,const uint32_t *q,unsigned n){
+    memset(p,0,sizeof(*p));if(!n||n>32)return;p->n=n;
+    for(unsigned i=0;i<n;i++){unsigned k=vto_word_slot(p,q[i]);p->cp[k]=q[i];p->mask[k]|=UINT32_C(1)<<i;}
+}
+static inline unsigned vto_word_edit(const VtoWordPattern *p,const uint32_t *c,unsigned cn,unsigned cutoff,uint32_t *budget){
+    if(vto_max(p->n,cn)-vto_min(p->n,cn)>cutoff)return cutoff+1;
+    if(*budget<cn)return UINT32_MAX;
+    *budget-=cn;
+    uint32_t pv=UINT32_MAX,mv=0,top=UINT32_C(1)<<(p->n-1);unsigned score=p->n;
+    for(unsigned j=0;j<cn;j++){
+        uint32_t eq=p->mask[vto_word_slot(p,c[j])],xv=eq|mv,xh=(((eq&pv)+pv)^pv)|eq;
+        uint32_t ph=mv|~(xh|pv),mh=pv&xh;
+        if(ph&top)score++;
+        if(mh&top)score--;
+        ph=(ph<<1)|1u;mh<<=1;pv=mh|~(xv|ph);mv=ph&xv;
+        /* Each remaining character can reduce distance by at most one. */
+        if(score>cutoff+cn-j-1)return cutoff+1;
+    }
+    return score;
+}
 /* A banded DP with common prefix/suffix trimming. Return cutoff+1 if above
  * cutoff, or UINT32_MAX if the deterministic work budget is exhausted. */
 static inline unsigned vto_edit(const uint32_t *a,unsigned an,const uint32_t *b,unsigned bn,unsigned cutoff,uint32_t *budget){
