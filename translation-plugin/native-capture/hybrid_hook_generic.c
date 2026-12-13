@@ -13,6 +13,8 @@
 #include "voice_frame.h"
 #include "stride_record.h"
 #include "stride_glyph_map.h"
+#include "mono_aot_00708.h"
+#include "mono_dialogue_00708.h"
 #include "hook_catalog.h"
 #include "../hook-profiles/custom_profile.h"
 #include "../offline-db/broker_client.h"
@@ -36,6 +38,11 @@ static unsigned nsites,custom,sc3_count;static uint32_t live,callbacks,scratch_l
 static int opened;
 static unsigned fragment_mode;
 static VtfQueue fragment_queue;
+/* Built-in, exact-build Mono dialogue capture. Custom profiles take priority. */
+static VmdCapture mono_capture;
+static unsigned mono_mode,mono_gap;
+static uint8_t mono_raw[VMD_UNITS*2u];
+static VmaResult mono_aot;
 /* CALL observation adapted from pinned Rubi game_ocr/hooks.c
  * (EUPL-1.2 upstream; see third-party notices). */
 #define CALL_SLOTS VT_CALL_SLOTS
@@ -201,6 +208,32 @@ uintptr_t vjo_hooks_observe(unsigned slot,uint32_t *frame){
     __atomic_add_fetch(&callbacks,1,__ATOMIC_ACQUIRE);
     Site *s=&sites[slot&(SITES-1)];const struct _tai_hook_user *cur=(const struct _tai_hook_user*)s->ref;
     const struct _tai_hook_user *next=(const struct _tai_hook_user*)cur->next;uintptr_t cont=(uintptr_t)(next?next->func:cur->old);
+    if(mono_mode){
+        if(__atomic_load_n(&live,__ATOMIC_ACQUIRE)&&slot<nsites){
+            uint32_t lr=frame[14]&~1u;
+            if(slot==1&&(lr<=mono_capture.begin||lr>=mono_capture.end)){
+                __atomic_sub_fetch(&callbacks,1,__ATOMIC_RELEASE);return cont;
+            }
+            uint32_t expect=0;int notify=0;
+            if(__atomic_compare_exchange_n(&scratch_lock,&expect,1,0,__ATOMIC_ACQUIRE,__ATOMIC_RELAXED)){
+                if(__atomic_exchange_n(&mono_gap,0,__ATOMIC_ACQ_REL)){mono_capture.active=0;mono_capture.calls=0;mono_capture.candidate_n=0;}
+                uint32_t owner=(uint32_t)sceKernelGetThreadId();
+                if(slot==0){unsigned seq=mono_capture.seq;vmd_render(&mono_capture,owner);notify=seq!=mono_capture.seq;}
+                else if(slot==1&&vmd_caller(&mono_capture,frame[14],owner)){
+                    uint32_t p=frame[1],units=0;
+                    if(!(p&3u)&&readable(p,12)==12){
+                        memcpy(&units,(const void*)(uintptr_t)(p+8u),4);
+                        if(units&&units<=VMD_UNITS&&p<=UINT32_MAX-12u&&readable(p+12u,units*2u)==units*2u)memcpy(mono_raw,(const void*)(uintptr_t)(p+12u),units*2u);
+                        else units=0;
+                    }
+                    vmd_sprite(&mono_capture,mono_raw,units);
+                }
+                __atomic_store_n(&scratch_lock,0,__ATOMIC_RELEASE);
+            }else __atomic_store_n(&mono_gap,1,__ATOMIC_RELEASE);
+            if(notify)vth_native_notify();
+        }
+        __atomic_sub_fetch(&callbacks,1,__ATOMIC_RELEASE);return cont;
+    }
     if(__atomic_load_n(&live,__ATOMIC_ACQUIRE)&&slot<nsites){uint32_t expect=0;int notify=0;
         if(__atomic_compare_exchange_n(&scratch_lock,&expect,1,0,__ATOMIC_ACQUIRE,__ATOMIC_RELAXED)){
             unsigned enc=0;frame[15]=s->address;
@@ -264,6 +297,42 @@ static int install(SceUID mod,uint32_t base,uint32_t size,uint32_t off,int thumb
     s->uid=taiHookFunctionOffset(&s->ref,mod,0,off,thumb,(const void*)observers[i]);
     if(s->uid<0){slots[i].key=0;return 0;}nsites++;return 1;
 }
+/* Only the verified PCSG00708 AOT build is accepted. A pin miss leaves the
+ * ordinary profile engine available; a failed partial install is not retried. */
+static int mono_open(void){
+    SceKernelModuleInfo m={0};tai_module_info_t t={0};
+    int found=0;
+    for(unsigned attempt=0;attempt<12;attempt++){
+        m.size=sizeof(m);t.size=sizeof(t);
+        if(taiGetModuleInfo("MonoAssembliesPSP2",&t)>=0&&sceKernelGetModuleInfo(t.modid,&m)>=0){found=1;break;}
+        sceKernelDelayThread(150000);
+    }
+    if(!found||t.module_nid!=0xF256AE22u||strcmp(m.module_name,"MonoAssembliesPSP2")||m.segments[0].memsz!=0x019CA494u||m.segments[1].memsz!=0x00384DE0u||!(m.segments[0].perms&1u))return VTH_SITE_PIN;
+    VmaRegion r[2]={{0}};
+    for(unsigned i=0;i<2;i++){
+        uint32_t b=(uint32_t)(uintptr_t)m.segments[i].vaddr,n=m.segments[i].memsz;
+        if(!b||b>UINT32_MAX-n||readable(b,n)!=n)return VTH_SITE_PIN;
+        r[i]=(VmaRegion){b,n,(const uint8_t*)(uintptr_t)b};
+    }
+    vma_scan(r,&mono_aot);
+    if(mono_aot.matches!=1||mono_aot.matched_build!=101||mono_aot.version!=67||mono_aot.off[0]!=0x0042381cu||mono_aot.off[1]!=0x000f2468u||mono_aot.off[2]!=0x00422400u)return VTH_SITE_PIN;
+    uint32_t base=r[0].base,size=r[0].n,render=mono_aot.off[2],end=vma_method_end(r,&mono_aot,render);
+    if(!end||end-render<20u)return VTH_SITE_PIN;
+    uint32_t off[2]={render,mono_aot.off[1]};uint8_t sig[2][16];
+    for(unsigned i=0;i<2;i++){
+        if(!range(base,size,off[i]))return VTH_SITE_PIN;
+        if(vma_word(r[0].p+off[i])==0xe1a0c00du)off[i]+=4u;
+        if(!range(base,size,off[i])||vjo_place_check(r[0].p,size,base,off[i],0)!=VJO_PLACE_OK)return VTH_SITE_PIN;
+        memcpy(sig[i],r[0].p+off[i],16);
+    }
+    memset(&mono_capture,0,sizeof(mono_capture));mono_capture.begin=base+render;mono_capture.end=base+end;
+    opened=1;nsites=0;seen=0;mono_mode=1;mono_gap=0;fragment_mode=0;
+    for(unsigned i=0;i<SITES;i++)sites[i].uid=-1;
+    for(unsigned i=0;i<2;i++){
+        if(!install(t.modid,base,size,off[i],0,0,0,sig[i])){vth_site_close();return VTH_SITE_INSTALL;}
+    }
+    __atomic_store_n(&live,1,__ATOMIC_RELEASE);return VTH_SITE_ACTIVE;
+}
 int vth_site_open(const char *title){
     if(opened)return VTH_SITE_BUSY;
     if(!vt_profile_title(title)||!VJO_IMPORT_READY(sceAppMgrAppParamGetString)||!VJO_IMPORT_READY(sceKernelGetMemBlockInfoByAddr)||!VJO_IMPORT_READY(taiGetModuleInfo)||!VJO_IMPORT_READY(sceKernelGetModuleInfo)||!VJO_IMPORT_READY(taiHookFunctionOffsetForUser))return VTH_SITE_UNSUPPORTED;
@@ -278,6 +347,10 @@ int vth_site_open(const char *title){
      * profile or a broker/archive error must not silently bypass validation. */
     int loaded=load_profile(title);
     if(loaded<0){vjo_hook_profile_clear();return VTH_SITE_UNSUPPORTED;}
+    if(!custom&&!strcmp(title,"PCSG00708")){
+        int rc=mono_open();
+        if(rc!=VTH_SITE_PIN)return rc;
+    }
     call_filters=vt_call_filters(loaded>0&&!custom?&profile:0);
     voice_mode=0;stride_mode=0;stride_seen=0;memset(&stride_latest,0,sizeof(stride_latest));
     unsigned stage=4;
@@ -337,6 +410,14 @@ int vth_fragment_poll(char *out,size_t cap,size_t *len,uint64_t *us){
 size_t vth_site_poll(char *out,size_t cap){
     if(!out||cap<VTH_CAPTURE_CAP||!__atomic_load_n(&live,__ATOMIC_ACQUIRE))return 0;
     if(vth_call_active())return 0;
+    if(mono_mode){
+        uint32_t expect=0;size_t n=0;
+        if(__atomic_compare_exchange_n(&scratch_lock,&expect,1,0,__ATOMIC_ACQUIRE,__ATOMIC_RELAXED)){
+            n=vmd_poll(&mono_capture,out,cap);
+            __atomic_store_n(&scratch_lock,0,__ATOMIC_RELEASE);
+        }
+        return n;
+    }
     VjoStreamSnap best={0},s;unsigned slot=0;
     for(unsigned i=0;i<nsites;i++)if(vjo_stream_read(&slots[i],i+1,0,&s)&&s.seq&&(int32_t)(s.seq-seen)>0&&(!best.seq||(int32_t)(s.seq-best.seq)>0)){best=s;slot=i;}
     if(!best.seq)return 0;
@@ -355,5 +436,5 @@ int vth_site_close(void){
     }
     for(unsigned i=0;i<nsites;i++)if(sites[i].uid>=0){if(taiHookRelease(sites[i].uid,sites[i].ref)<0)return VTH_SITE_BUSY;sites[i].uid=-1;}
     sceKernelDelayThread(2000);if(__atomic_load_n(&callbacks,__ATOMIC_ACQUIRE))return VTH_SITE_BUSY;
-    __atomic_store_n(&call_mode,0,__ATOMIC_RELEASE);fragment_mode=0;nsites=0;opened=0;vjo_hook_profile_clear();return VTH_SITE_OFF;
+    __atomic_store_n(&call_mode,0,__ATOMIC_RELEASE);fragment_mode=0;nsites=0;opened=0;mono_mode=0;vjo_hook_profile_clear();return VTH_SITE_OFF;
 }
