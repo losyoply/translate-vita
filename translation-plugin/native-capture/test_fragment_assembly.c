@@ -43,11 +43,33 @@ int main(int argc,char **argv){
     for(unsigned i=0;i<VTF_QUEUE;i++)vtf_offer(&q,i,bytes,sizeof(bytes),1);
     for(unsigned i=0;i<VTF_QUEUE;i++)assert(vtf_take(&q,&ev)==1&&ev.us==i&&ev.n==sizeof(bytes)&&!memcmp(ev.raw,bytes,ev.n));
     assert(vtf_take(&q,&ev)==0);
-    for(unsigned i=0;i<=VTF_QUEUE;i++)vtf_offer(&q,i,bytes,sizeof(bytes),1);
+    /* Replay observed ordering while worker is busy: valid, empty, valid.
+     * The old global flag discarded both captures. The next page survives. */
+    vtf_offer(&q,100,bytes,sizeof(bytes),1);vtf_gap(&q);vtf_offer(&q,200,bytes,sizeof(bytes),1);
+    assert(vtf_take(&q,&ev)==1&&ev.us==100);assert(vtf_take(&q,&ev)==-1);
+    assert(vtf_take(&q,&ev)==1&&ev.us==200);assert(vtf_take(&q,&ev)==0);
+    vtf_gap(&q);vtf_gap(&q);vtf_offer(&q,300,bytes,sizeof(bytes),1);vtf_gap(&q);vtf_offer(&q,400,bytes,sizeof(bytes),1);vtf_gap(&q);
+    assert(vtf_take(&q,&ev)==-1);assert(vtf_take(&q,&ev)==1&&ev.us==300);
+    assert(vtf_take(&q,&ev)==-1);assert(vtf_take(&q,&ev)==1&&ev.us==400);
     assert(vtf_take(&q,&ev)==-1&&vtf_take(&q,&ev)==0);
+    /* The worker must not join text across an empty callback, even if
+     * the combined text would otherwise exactly match the index. */
+    const char *first="春の風が吹いて、",*tail="花が咲く！",*next="独立した文。";
+    vtf_offer(&q,500,(const uint8_t*)first,strlen(first),1);vtf_gap(&q);
+    vtf_offer(&q,600,(const uint8_t*)tail,strlen(tail),1);vtf_offer(&q,700,(const uint8_t*)next,strlen(next),1);
+    assert(vtf_take(&q,&ev)==1);feed(&x,first,ev.us,VTF_HOLD,0);
+    assert(vtf_take(&q,&ev)==-1);vtf_clear(&a);
+    assert(vtf_take(&q,&ev)==1);feed(&x,tail,ev.us,VTF_READY,tail);assert(exact(&x,out,n)==VTO_MISS);
+    assert(vtf_take(&q,&ev)==1);feed(&x,next,ev.us,VTF_READY,next);assert(exact(&x,out,n)==VTO_EXACT);
+    assert(vtf_take(&q,&ev)==0);
+    /* True overflow may discard the backlog but not the latest event. */
+    for(unsigned i=0;i<=VTF_QUEUE;i++)vtf_offer(&q,i,bytes,sizeof(bytes),1);
+    assert(vtf_take(&q,&ev)==-1);assert(vtf_take(&q,&ev)==1&&ev.us==VTF_QUEUE);assert(vtf_take(&q,&ev)==0);
     q.lock=1;vtf_offer(&q,0,bytes,sizeof(bytes),1);q.lock=0;assert(vtf_take(&q,&ev)==-1);
+    vtf_offer(&q,800,bytes,sizeof(bytes),1);q.lock=1;vtf_offer(&q,801,bytes,sizeof(bytes),1);q.lock=0;
+    vtf_offer(&q,802,bytes,sizeof(bytes),1);assert(vtf_take(&q,&ev)==1&&ev.us==800);assert(vtf_take(&q,&ev)==-1);assert(vtf_take(&q,&ev)==1&&ev.us==802);assert(vtf_take(&q,&ev)==0);
     vto_close(&x);assert(!unlink(path)&&!rmdir(dir));
-    puts("fragment assembly: 2/4/15 fragments, cumulative/duplicate, normalized, ambiguity, timeout, new page, FIFO and loss PASS");
+    puts("fragment assembly: 2/4/15 fragments, cumulative/duplicate, normalized, ambiguity, timeout, ordered GAP, next page, overflow and contention PASS");
     if(argc==4){assert(vto_open(&x,argv[1],"PCSG01157")==VTO_EXACT);vtf_clear(&a);feed(&x,argv[2],100,VTF_HOLD,0);feed(&x,argv[3],2369010,VTF_READY,0);assert(exact(&x,out,n)==VTO_EXACT);vto_close(&x);puts("Existing read-only game index: observed 2.368910s split -> exact HIT PASS");}
     return 0;
 }
