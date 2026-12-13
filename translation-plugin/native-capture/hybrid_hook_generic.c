@@ -3,6 +3,7 @@
  * fallback-only; no OCR dependency or per-title hard-coded CALL address. */
 #include "hybrid_hook.h"
 #include "hook_site_core.h"
+#include "haruka_color.h"
 #include "hook_profile.h"
 #include "hook_stream.h"
 #include "hybrid_call_select.h"
@@ -26,7 +27,7 @@
 #include <bearssl.h>
 
 #define SITES 8u
-typedef struct {const VjoLunaSite *luna;const VjoPlaceVerified *ver;uint32_t address;SceUID uid;tai_hook_ref_t ref;} Site;
+typedef struct {const VjoLunaSite *luna;const VjoPlaceVerified *ver;uint32_t address;SceUID uid;tai_hook_ref_t ref;unsigned haruka_color;} Site;
 static Site sites[SITES];static VjoStreamSlot slots[SITES];static VjoStreamClock clock;
 static VjoHookProfile profile;
 static uint8_t scratch[VJO_STREAM_RAW],sfo[8192],sc3[VJO_SC3_MAX_BYTES];
@@ -201,6 +202,12 @@ uintptr_t vjo_hooks_observe(unsigned slot,uint32_t *frame){
         if(__atomic_compare_exchange_n(&scratch_lock,&expect,1,0,__ATOMIC_ACQUIRE,__ATOMIC_RELAXED)){
             unsigned enc=0;frame[15]=s->address;
             unsigned n=vt_site_capture(s->luna,s->ver,frame,read_game,0,scratch,sizeof(scratch),&enc);
+            if(n&&s->haruka_color&&enc==VJO_HOOK_ENC_CP932&&vthc_has_open(scratch,n)){
+                /* The first NUL can be a color terminator. Re-read only the
+                 * same mapped block, bounded by the existing stream capacity. */
+                unsigned got=read_game(0,frame[4],scratch,sizeof(scratch),VJO_HOOK_READ_SPAN);
+                n=got<=sizeof(scratch)?vthc_parse(scratch,got):0;
+            }
             if(n)vjo_stream_offer(&slots[slot],&clock,scratch,n,enc);
             __atomic_store_n(&scratch_lock,0,__ATOMIC_RELEASE);
         }
@@ -244,7 +251,7 @@ static int diag_code(uint16_t version,unsigned stage){return (int)(0xd1000000u|(
 static int install(SceUID mod,uint32_t base,uint32_t size,uint32_t off,int thumb,const VjoLunaSite *l,const VjoPlaceVerified *v,const uint8_t *snapshot){
     if(nsites>=SITES||!range(base,size,off)||memcmp(snapshot,(const void*)(uintptr_t)(base+off),16))return 0;
     for(unsigned i=0;i<nsites;i++){uint32_t a=sites[i].address,b=base+off;if(a>=b?a-b<16:b-a<16)return 0;}
-    unsigned i=nsites;Site *s=&sites[i];s->luna=l;s->ver=v;s->address=base+off;
+    unsigned i=nsites;Site *s=&sites[i];s->luna=l;s->ver=v;s->address=base+off;s->haruka_color=0;
     slots[i].kind=VJO_STREAM_KIND_SITE;slots[i].key=off+1;slots[i].site=l;
     s->uid=taiHookFunctionOffset(&s->ref,mod,0,off,thumb,(const void*)observers[i]);
     if(s->uid<0){slots[i].key=0;return 0;}nsites++;return 1;
@@ -292,6 +299,7 @@ int vth_site_open(const char *title){
         int check=vjo_place_check(code,size,base,off,thumb);
         if(check!=VJO_PLACE_OK){diag_stage(&stage,0x40u+(unsigned)check);continue;}
         if(!install(t.modid,base,size,off,thumb,l,0,sig))diag_stage(&stage,0x60);
+        else if(!custom&&vthc_identity(title,appv,t.module_nid,off)&&l->reg==4u&&l->padding==0&&l->func==VJO_LUNA_NONE&&l->flags==VJO_LUNA_F_FULL_STRING&&l->encoding==VJO_HOOK_ENC_CP932)sites[nsites-1u].haruka_color=1;
     }
     if(!nsites){
         /* Preserve explicit custom-rule failures; automatic CALL fallback
