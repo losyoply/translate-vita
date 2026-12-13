@@ -1,6 +1,7 @@
 /* Profile-driven native table-site engine. Based on pinned Rubi site capture,
  * placement, stream and profile interfaces (GPL-3.0). Rubi CALL source is
- * fallback-only; no OCR dependency or per-title hard-coded CALL address. */
+ * fallback-only; no OCR dependency. Verified game-specific sources have
+ * separate identity and instruction guards. */
 #include "hybrid_hook.h"
 #include "hook_site_core.h"
 #include "haruka_color.h"
@@ -15,6 +16,7 @@
 #include "stride_glyph_map.h"
 #include "mono_aot_00708.h"
 #include "mono_dialogue_00708.h"
+#include "pcsg00510_source.h"
 #include "hook_catalog.h"
 #include "../hook-profiles/custom_profile.h"
 #include "../offline-db/broker_client.h"
@@ -69,11 +71,37 @@ static uint32_t event_ms;
 static unsigned stride_mode,stride_seen;
 static unsigned voice_mode;
 static VtsrLatest stride_latest;
+/* Worker-owned stable sample; callbacks only update the observed pointer.
+ * Exact-build source is never mixed with historical CALL selection. */
+static unsigned watch_enabled,watch_ptr;
+static VtwRange watch_ranges[4];
+static VtwStable watch_sample;
+static uint64_t watch_next;
+static unsigned read_game(void *,uint32_t,void *,unsigned,unsigned);
+static unsigned readable(uint32_t,unsigned);
+static void watch_note(uint32_t caller,const void *source){
+    if(!__atomic_load_n(&live,__ATOMIC_ACQUIRE)||!watch_enabled||caller<call_base||caller-call_base!=VT510_CALLER)return;
+    uint32_t ptr=(uint32_t)(uintptr_t)source;
+    unsigned bound=vtw_bound(watch_ranges,4,ptr,VJO_STREAM_RAW);
+    __atomic_store_n(&watch_ptr,bound?ptr:0,__ATOMIC_RELEASE);
+}
+static void watch_step(void){
+    uint64_t now=sceKernelGetSystemTimeWide();if(now<watch_next)return;watch_next=now+30000u;
+    uint32_t ptr=__atomic_load_n(&watch_ptr,__ATOMIC_ACQUIRE);
+    unsigned bound=vtw_bound(watch_ranges,4,ptr,VJO_STREAM_RAW);
+    if(!bound){vtw_sample(&watch_sample,0,0,0);return;}
+    uint8_t buf[VJO_STREAM_RAW];unsigned n=read_game(0,ptr,buf,bound,1);
+    if(!n||n>bound||buf[n-1]||n<3){vtw_sample(&watch_sample,0,0,0);return;}
+    n--;
+    if(ptr!=__atomic_load_n(&watch_ptr,__ATOMIC_ACQUIRE)||!vjo_place_text_prefilter(buf,n)){vtw_sample(&watch_sample,0,0,0);return;}
+    vtw_sample(&watch_sample,ptr,buf,n);
+}
 static void call_hit(const void *ptr,size_t written,int mem,uint32_t caller,unsigned kind){
     const uint8_t *p=ptr;
     unsigned encoding=VJO_HOOK_ENC_AUTO;
     if(!__atomic_load_n(&live,__ATOMIC_ACQUIRE)||!p||written<4||
        (mem&&written>VJO_STREAM_RAW)||caller<call_base||caller-call_base>=call_size)return;
+    if(watch_enabled)return; /* Do not retain historical candidates. */
     /* The voice tag contains an interior NUL. Slice only a complete record
      * from this verified memcpy caller before the generic NUL scan. */
     if(voice_mode&&mem&&kind==C_MEMCPY&&caller-call_base==VTV_CALLER){
@@ -91,15 +119,15 @@ static void call_hit(const void *ptr,size_t written,int mem,uint32_t caller,unsi
 #define C_LEAVE() __atomic_sub_fetch(&callbacks,1,__ATOMIC_RELEASE)
 #define C_RET() ((uint32_t)(uintptr_t)__builtin_return_address(0))
 #define C_COPY(name,idx,typ,ismem) \
-static void *name(void *d,const void *s,typ n){C_ENTER();void *r=TAI_CONTINUE(void*,call_ref[idx],d,s,n);uint32_t caller=C_RET();if(stride_mode){if(idx==C_MEMCPY&&__atomic_load_n(&live,__ATOMIC_ACQUIRE)&&caller>=call_base&&caller-call_base==VTSR_CALLER&&VTSR_CALLER<call_size)vtsr_offer(&stride_latest,d,n);}else call_hit(d,n,ismem,caller,idx);C_LEAVE();return r;}
+static void *name(void *d,const void *s,typ n){C_ENTER();void *r=TAI_CONTINUE(void*,call_ref[idx],d,s,n);uint32_t caller=C_RET();watch_note(caller,s);if(stride_mode){if(idx==C_MEMCPY&&__atomic_load_n(&live,__ATOMIC_ACQUIRE)&&caller>=call_base&&caller-call_base==VTSR_CALLER&&VTSR_CALLER<call_size)vtsr_offer(&stride_latest,d,n);}else call_hit(d,n,ismem,caller,idx);C_LEAVE();return r;}
 C_COPY(c_memcpy,C_MEMCPY,size_t,1)
 C_COPY(c_memmove,C_MEMMOVE,size_t,1)
 C_COPY(c_clib_memcpy,C_CLIB_MEMCPY,SceSize,1)
 #define C_STRN(name,idx,typ) \
-static char *name(char *d,const char *s,typ n){C_ENTER();char *r=TAI_CONTINUE(char*,call_ref[idx],d,s,n);call_hit(d,n,0,C_RET(),idx);C_LEAVE();return r;}
+static char *name(char *d,const char *s,typ n){C_ENTER();char *r=TAI_CONTINUE(char*,call_ref[idx],d,s,n);uint32_t caller=C_RET();watch_note(caller,s);call_hit(d,n,0,caller,idx);C_LEAVE();return r;}
 C_STRN(c_strncpy,C_STRNCPY,size_t)
 C_STRN(c_clib_strncpy,C_CLIB_STRNCPY,SceSize)
-static char *c_strcpy(char *d,const char *s){C_ENTER();char *r=TAI_CONTINUE(char*,call_ref[C_STRCPY],d,s);call_hit(d,VJO_STREAM_RAW,0,C_RET(),C_STRCPY);C_LEAVE();return r;}
+static char *c_strcpy(char *d,const char *s){C_ENTER();char *r=TAI_CONTINUE(char*,call_ref[C_STRCPY],d,s);uint32_t caller=C_RET();watch_note(caller,s);call_hit(d,VJO_STREAM_RAW,0,caller,C_STRCPY);C_LEAVE();return r;}
 static SceSize c_strlcpy(char *d,const char *s,SceSize cap){C_ENTER();SceSize r=TAI_CONTINUE(SceSize,call_ref[C_STRLCPY],d,s,cap);if(cap)call_hit(d,r<cap?r+1:cap,0,C_RET(),C_STRLCPY);C_LEAVE();return r;}
 static SceSize c_strnlen(const char *s,SceSize max){C_ENTER();SceSize r=TAI_CONTINUE(SceSize,call_ref[C_STRNLEN],s,max);if(r<max)call_hit(s,r+1,0,C_RET(),C_STRNLEN);C_LEAVE();return r;}
 static const struct{uint32_t lib,nid;const void *fn;} call_imports[C_IMPORTS]={
@@ -146,6 +174,13 @@ static size_t call_event_poll(char *out,size_t cap,VthCallMatch match,void *ctx)
 size_t vth_call_poll(char *out,size_t cap,VthCallMatch match,void *ctx){
     if(!out||cap<VTH_CAPTURE_CAP||!match||!vth_call_active()||
        !__atomic_load_n(&live,__ATOMIC_ACQUIRE))return 0;
+    if(watch_enabled){
+        watch_step();uint32_t ptr=__atomic_load_n(&watch_ptr,__ATOMIC_ACQUIRE);
+        if(!vtw_take(&watch_sample,ptr))return 0;
+        size_t n=vt_call_filter_match(&call_filters,watch_sample.raw,watch_sample.n,VJO_HOOK_ENC_CP932,out,cap,match,ctx);
+        if(ptr!=__atomic_load_n(&watch_ptr,__ATOMIC_ACQUIRE))return 0;
+        return n;
+    }
     if(stride_mode){
         uint16_t words[VTSR_WORDS];unsigned used=0;
         int r=vtsr_take(&stride_latest,&stride_seen,words);
@@ -353,6 +388,7 @@ int vth_site_open(const char *title){
     }
     call_filters=vt_call_filters(loaded>0&&!custom?&profile:0);
     voice_mode=0;stride_mode=0;stride_seen=0;memset(&stride_latest,0,sizeof(stride_latest));
+    watch_enabled=0;watch_ptr=0;watch_next=0;memset(&watch_sample,0,sizeof(watch_sample));memset(watch_ranges,0,sizeof(watch_ranges));
     unsigned stage=4;
     opened=1;nsites=0;seen=0;sc3_count=0;memset(slots,0,sizeof(slots));memset(&clock,0,sizeof(clock));for(unsigned i=0;i<SITES;i++)sites[i].uid=-1;
     const VjoSc3Pin *pin=vjo_sc3_pin(title);
@@ -388,6 +424,15 @@ int vth_site_open(const char *title){
         stride_mode=!custom&&vtsr_identity(title,appv,t.module_nid)&&VTSR_CALLER<size;
         voice_mode=!custom&&vtv_identity(title,appv,t.module_nid)&&VTV_CALLER<size;
         if(!custom&&appv&&call_open(t.name,base,size)){
+            watch_enabled=vt510_identity(title,appv,t.module_nid,size);
+            if(watch_enabled){
+                for(unsigned j=0;j<4u;j++)if((m.segments[j].perms&7u)==6u)
+                    watch_ranges[j]=(VtwRange){(uint32_t)(uintptr_t)m.segments[j].vaddr,m.segments[j].memsz};
+                if(readable(base+VT510_CONTEXT,20)==20){
+                    uint32_t ptr=vtw_bootstrap(code+VT510_CONTEXT,20,watch_ranges,4,VJO_STREAM_RAW);
+                    if(ptr&&readable(ptr,VJO_STREAM_RAW)==VJO_STREAM_RAW)watch_ptr=ptr;
+                }
+            }
             __atomic_store_n(&call_mode,1,__ATOMIC_RELEASE);
             __atomic_store_n(&live,1,__ATOMIC_RELEASE);return VTH_SITE_ACTIVE;
         }
@@ -436,5 +481,5 @@ int vth_site_close(void){
     }
     for(unsigned i=0;i<nsites;i++)if(sites[i].uid>=0){if(taiHookRelease(sites[i].uid,sites[i].ref)<0)return VTH_SITE_BUSY;sites[i].uid=-1;}
     sceKernelDelayThread(2000);if(__atomic_load_n(&callbacks,__ATOMIC_ACQUIRE))return VTH_SITE_BUSY;
-    __atomic_store_n(&call_mode,0,__ATOMIC_RELEASE);fragment_mode=0;nsites=0;opened=0;mono_mode=0;vjo_hook_profile_clear();return VTH_SITE_OFF;
+    __atomic_store_n(&call_mode,0,__ATOMIC_RELEASE);fragment_mode=0;nsites=0;opened=0;mono_mode=0;watch_enabled=0;watch_ptr=0;vjo_hook_profile_clear();return VTH_SITE_OFF;
 }
