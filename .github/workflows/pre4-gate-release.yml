@@ -40,7 +40,7 @@ jobs:
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             gh release upload "$GITHUB_REF_NAME" release-output/VitaTranslate.vpk --clobber
           elif [[ "$GITHUB_REF_NAME" == v1.0.0-beta13-test-* ]]; then
-            gh release create "$GITHUB_REF_NAME" release-output/VitaTranslate.vpk release-output/SHA256SUMS.txt --verify-tag --prerelease --title "Vita Translate v1.0.0 Beta 13 — 彩色文字漏翻修正" --notes "修正《遙かなる時空の中で Ultimate》（PCSG01157，01.01）藍色用語控制碼內的 NUL 導致台詞截斷。只針對已驗證的原生 Hook，保留 Beta 12 所有優化；不需重建索引。診斷版已實機擷取完整原文並確認精確命中，正式 VPK 01.19 已通過主機回歸、交叉編譯及配對驗證，尚待實機驗收。覆蓋安裝、開啟管理器套用、重開機後再次開啟管理器；若曾配置診斷插件，先恢復正式插件設定。桌面安裝包於 CI 通過後加入。"
+            gh release create "$GITHUB_REF_NAME" release-output/VitaTranslate.vpk release-output/SHA256SUMS.txt --verify-tag --prerelease --title "Vita Translate v1.0.0 Beta 13 — 彩色文字漏翻修正與 Groq 輸出優化" --notes "移除 Groq 四種推理等級的固定輸出 Token 上限，改用服務商預設；保留推理等級、多 Key 輪替、429 冷卻及不完整回應檢查。已安裝 Beta 13 VPK 的使用者只需更新電腦端，不必重裝 VPK。修正《遙かなる時空の中で Ultimate》（PCSG01157，01.01）藍色用語控制碼內的 NUL 導致台詞截斷。只針對已驗證的原生 Hook，保留 Beta 12 所有優化；不需重建索引。診斷版已實機擷取完整原文並確認精確命中，正式 VPK 01.19 已通過主機回歸、交叉編譯及配對驗證，尚待實機驗收。覆蓋安裝、開啟管理器套用、重開機後再次開啟管理器；若曾配置診斷插件，先恢復正式插件設定。桌面安裝包於 CI 通過後加入。"
           elif [[ "$GITHUB_REF_NAME" == v1.0.0-beta12-test-* ]]; then
             gh release create "$GITHUB_REF_NAME" release-output/VitaTranslate.vpk release-output/SHA256SUMS.txt --verify-tag --prerelease --title "Vita Translate v1.0.0 Beta 12 — 離線模糊匹配加速" --notes "新增 Unicode 字元頻率安全預篩選，短台詞採用 Myers 位元向量編輯距離，保留原相似度及同分歧義判定。核心讀取改用事件通知，減少輪詢等待。保留原有 64 頁 SQLite 快取，不新增查詢結果快取，不含 N-gram 索引。既有翻譯包無須重建索引。直接覆蓋安裝、開啟管理器套用、重新開機後再次開啟管理器。VPK 01.18 已通過主機回歸、交叉編譯及配對模板驗證；實機測試版有使用者回報略快，最終包仍待實機驗證。桌面安裝包於 CI 通過後加入。"
           elif [[ "$GITHUB_REF_NAME" == v1.0.0-beta11-test-* ]]; then

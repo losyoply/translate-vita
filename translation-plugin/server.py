@@ -29,7 +29,7 @@ MAX_IMAGE_BYTES = 5 * 1024 * 1024
 MAX_REGIONS = 12
 TRANSLATION_LOCK = threading.Lock()
 IMAGE_PROMPT = prompt_store.DEFAULT_PROMPT
-EFFORT_CAP={'none':384,'low':768,'medium':900,'high':900}
+EFFORT_LEVELS=frozenset(('none','low','medium','high'))
 app = FastAPI(title='Vita Translate API', version='0.3.0', docs_url=None, redoc_url=None, openapi_url=None)
 
 
@@ -119,24 +119,24 @@ def upstream(cfg, prompt, data, effort='low', image_url=None):
     is_groq=cfg['provider']=='groq'
     if not all(cfg.get(k) for k in ('base_url','model','api_key')) or cfg['provider'] not in ('groq','custom') or (is_groq and (cfg['base_url'].rstrip('/') != 'https://api.groq.com/openai/v1' or cfg['model'] != 'qwen/qwen3.8-27b')):
         return {'translation':None,'translation_status':'not_configured'}
-    if effort not in EFFORT_CAP or image_url is None:
+    if effort not in EFFORT_LEVELS or image_url is None:
         return {'translation':None,'translation_status':'api_error','error':'invalid_image_request'}
     payload = {'model':cfg['model'], 'stream':False, 'temperature':0.2,
-               'reasoning_effort':effort,'max_completion_tokens':EFFORT_CAP[effort],
+               'reasoning_effort':effort,
                'reasoning_format':'hidden',
                'messages':[{'role':'system','content':prompt},
                            {'role':'user','content':[{'type':'text','text':source},
                                {'type':'image_url','image_url':{'url':image_url}}]}]}
     if is_groq:
         try:
-            request_key,request_seq=groq_admin.reserve(len((prompt+source).encode('utf-8'))+64+2048,EFFORT_CAP[effort])
+            request_key,request_seq=groq_admin.reserve(len((prompt+source).encode('utf-8'))+64+2048)
             headers['Authorization']='Bearer '+request_key
         except groq_admin.RoutingLimit as e:
             return {'translation':None,'translation_status':'api_error','error':str(e),'retry_at':e.retry_at}
         except (OSError,ValueError):
             return {'translation':None,'translation_status':'api_error','error':'routing_unavailable'}
     else:
-        for key in ('reasoning_effort','reasoning_format','max_completion_tokens','temperature'):
+        for key in ('reasoning_effort','reasoning_format','temperature'):
             payload.pop(key,None)
         extra=cfg.get('extra_parameters',{})
         if not isinstance(extra,dict) or {'model','messages','stream'} & extra.keys():

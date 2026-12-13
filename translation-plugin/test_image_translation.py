@@ -67,6 +67,23 @@ class ImageTranslationTest(unittest.TestCase):
             self.assertEqual(post.call_args.kwargs['json']['messages'][1]['content'][1]['type'],'image_url')
             self.assertFalse(post.call_args.kwargs['allow_redirects'])
 
+    def test_groq_uses_provider_output_default_for_all_efforts(self):
+        cfg={'provider':'groq','base_url':'https://api.groq.com/openai/v1','model':'qwen/qwen3.8-27b','api_key':'dummy','timeout_seconds':45}
+        class Response:
+            status_code=200
+            def raise_for_status(self):pass
+            def json(self):return {'choices':[{'finish_reason':'stop','message':{'content':'你好。'}}]}
+        with patch.object(server.groq_admin,'reserve',return_value=('dummy-routed',1)) as reserve, patch.object(server.groq_admin,'finish'), patch.object(server.groq_admin,'record'), patch.object(server.requests,'post',return_value=Response()) as post:
+            for effort in ('none','low','medium','high'):
+                with self.subTest(effort=effort):
+                    result=server.upstream(cfg,server.IMAGE_PROMPT,{},effort,'data:image/png;base64,dummy')
+                    self.assertEqual(result['translation_status'],'translated')
+                    payload=post.call_args.kwargs['json']
+                    self.assertEqual(payload['reasoning_effort'],effort)
+                    self.assertNotIn('max_tokens',payload)
+                    self.assertNotIn('max_completion_tokens',payload)
+                    self.assertEqual(len(reserve.call_args.args),1)
+
     def test_groq_error_metadata(self):
         cfg={'provider':'groq','base_url':'https://api.groq.com/openai/v1','model':'qwen/qwen3.8-27b','api_key':'dummy','timeout_seconds':45}
         class Response:

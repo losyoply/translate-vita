@@ -59,7 +59,7 @@ def key_cooldowns(state,ids,now):
     state['key_blocked_until']=cooldowns
     return cooldowns
 
-def reserve(input_estimate,output_cap):
+def reserve(input_estimate,output_cap=None):
     """Allocate in fixed order; respect upstream cooldown without local quota estimates."""
     with locked():
         cfg=json.loads(CONFIG.read_text())
@@ -70,7 +70,9 @@ def reserve(input_estimate,output_cap):
         state=read_json(ROUTING,{})
         events=[e for e in state.get('events',[]) if e['at']>now-86400][-(MAX_EVENTS-1):]
         state['events']=events
-        estimate=int(input_estimate)+int(output_cap)
+        # An omitted API output cap is unknown, not a zero-token limit.
+        # Before upstream usage arrives, only the input can be estimated.
+        estimate=int(input_estimate)+(int(output_cap) if output_cap is not None else 0)
         ids=[identity(k) for k in keys]
         cooldowns=key_cooldowns(state,ids,now)
         last=state.get('last')

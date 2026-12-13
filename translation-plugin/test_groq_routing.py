@@ -31,6 +31,19 @@ class RoutingTests(unittest.TestCase):
     def test_no_estimated_local_quota(self):
         self.assertEqual(admin.reserve(100,768)[0],self.a)
         self.assertEqual(admin.reserve(100,768)[0],self.b)
+    def test_provider_default_output_and_actual_usage(self):
+        class Response:
+            status_code=200
+            def json(self):return {'usage':{'total_tokens':1234,'completion_tokens':1100}}
+        key,seq=admin.reserve(100)
+        self.assertEqual(key,self.a)
+        event=admin.read_json(admin.ROUTING,{})['events'][-1]
+        self.assertEqual(event['tokens'],100)
+        self.assertIsNone(event['output'])
+        admin.finish(seq,Response())
+        event=admin.read_json(admin.ROUTING,{})['events'][-1]
+        self.assertEqual((event['tokens'],event['output']),(1234,1100))
+        self.assertEqual(admin.reserve(100)[0],self.b)
     def test_cooldown(self):
         class Response:
             status_code=429
