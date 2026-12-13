@@ -11,6 +11,7 @@
 #include <psp2/kernel/sysmem.h>
 #include <psp2/kernel/threadmgr.h>
 #include <psp2/kernel/error.h>
+#include <psp2/kernel/clib.h>
 #include <psp2/net/net.h>
 #include <psp2/sysmodule.h>
 #include <psp2/touch.h>
@@ -25,6 +26,8 @@
 #include "layout.h"
 #include "prefs.h"
 #include "render_guard.h"
+#include "render_ui_snapshot.h"
+#include "menu_cache.h"
 #include "hybrid_state.h"
 #include "ui_labels.h"
 #ifdef VTH_OFFLINE_TRIAL
@@ -182,6 +185,25 @@ static volatile int menu;
 static uint64_t reflow_deadline;
 static unsigned render_busy;
 static VtcFrameGate frame_gate;
+static VtcUiSnapshot render_ui_cache;
+static uint32_t render_ui_epoch;
+/* Owned RAM only, allocated by worker before the display hook is installed.
+ * A single serialized renderer owns the cache; no asynchronous writers. */
+static SceUID menu_cache_block=-1;
+static SceDisplayFrameBuf menu_canvas;
+static VtmcCache menu_cache;
+static int free_user(void);
+static void menu_cache_init(void){
+    unsigned bytes=vtc_page_round(VTMC_BYTES);
+    /* Leave the existing reserve plus 2 MiB for lookup/worker allocations. */
+    if(!vtc_fits(free_user(),bytes+2u*1024u*1024u))return;
+    menu_cache_block=sceKernelAllocMemBlock("vtMenuCache",SCE_KERNEL_MEMBLOCK_TYPE_USER_RW,bytes,0);
+    if(menu_cache_block<0)return;
+    void *p=0;if(sceKernelGetMemBlockBase(menu_cache_block,&p)<0||!p){sceKernelFreeMemBlock(menu_cache_block);menu_cache_block=-1;return;}
+    menu_canvas=(SceDisplayFrameBuf){.size=sizeof(menu_canvas),.base=p,.pitch=VTMC_W,.width=VTMC_W,.height=VTMC_MAX_H,.pixelformat=0};
+}
+/* Call while holding touch_lock before changing geometry/interaction state. */
+static void render_ui_change(void){__atomic_add_fetch(&render_ui_epoch,1u,__ATOMIC_RELEASE);}
 static uint64_t outline_stamp;
 static VtcPrefs outline_prefs;
 static int outline_active;
@@ -219,6 +241,7 @@ static int take_reflow(VthSource source){
 }
 static void gesture_begin(unsigned id,unsigned kind,int x,int y,uint64_t stamp){
     if(gesture>=0)return;
+    render_ui_change();
     gesture=(int)id;gesture_kind=kind;gesture_x=gesture_last_x=x;gesture_y=gesture_last_y=y;
     gesture_start=stamp;gesture_origin=layout;prefs_origin=prefs;dragging=0;draft=layout;
 }
@@ -342,7 +365,7 @@ static void gesture_end(unsigned id,uint64_t stamp){
     else if(gesture_kind==6 && (prefs.px!=prefs_origin.px||prefs.py!=prefs_origin.py))settings_revision++;
     else if(gesture_kind==7 && (prefs.pw!=prefs_origin.pw||prefs.ph!=prefs_origin.ph)){settings_revision++;request_reflow();}
     else if(gesture_kind==9 && !moved)menu_action(gesture_x,gesture_y);
-    gesture=-1;dragging=0;
+    gesture=-1;dragging=0;render_ui_change();
 }
 static void filter_touch(SceUInt32 port,SceTouchData *data,int n,SceUInt32 capacity){
     if(port!=SCE_TOUCH_PORT_FRONT || !data || n<=0 || (unsigned)n>capacity || n>64 || !locks_ready || !ui_enabled)return;
@@ -403,6 +426,7 @@ static int frame_ok(const SceDisplayFrameBuf *f,VtcFrameKey *key){
 }
 static void rect(const SceDisplayFrameBuf *f,unsigned x,unsigned y,unsigned w,unsigned h,uint32_t color){
     color|=0xff000000u; /* All painted overlay pixels are opaque. */
+    if(f==&menu_canvas){if(!vtmc_clip(&x,&y,&w,&h,f->height))return;}
     if(x>=f->width||y>=f->height)return;
     if(w>f->width-x)w=f->width-x;
     if(h>f->height-y)h=f->height-y;
@@ -502,6 +526,46 @@ static void draw_menu(const SceDisplayFrameBuf *f,VtcPrefs p,VtcLayout v,int reg
     }
 #endif
 }
+static void draw_menu_cached(const SceDisplayFrameBuf *f,const SceDisplayFrameBuf *submitted,VtcFrameKey key,VtcPrefs p,VtcLayout v,int region_active,uint64_t now){
+    const unsigned h=444u+VT_MENU_SHIFT;
+    if(!menu_canvas.base||!vtmc_blit_bounds(f->width,f->height,f->pitch,h)){
+        draw_menu(f,p,v,region_active);return;
+    }
+    VtmcKey k={.words={p.effort,p.font,p.light,(unsigned)region_active,(unsigned)layout_has_region(v),settings_revision,settings_saved}};
+    uint64_t period=0;
+#ifdef VTH_OFFLINE_TRIAL
+    k.words[7]=__atomic_load_n(&hook_mode,__ATOMIC_ACQUIRE);k.words[8]=__atomic_load_n(&hook_notice,__ATOMIC_ACQUIRE);
+    k.words[9]=__atomic_load_n(&hook_failure,__ATOMIC_ACQUIRE);k.words[10]=__atomic_load_n(&hook_available,__ATOMIC_ACQUIRE);
+    k.words[11]=__atomic_load_n(&hook_has_line,__ATOMIC_ACQUIRE);k.words[12]=__atomic_load_n(&hook_detail,__ATOMIC_ACQUIRE);
+#ifdef VTH_PERSIST
+    k.words[13]=__atomic_load_n(&hook_fuzzy,__ATOMIC_ACQUIRE);k.words[14]=__atomic_load_n(&prefs_status,__ATOMIC_ACQUIRE);
+#endif
+#endif
+    if(vtmc_refresh(&menu_cache,&k,now,period)){
+        menu_canvas.height=h;draw_menu(&menu_canvas,p,v,region_active);
+        menu_cache.key=k;menu_cache.stamp=now;menu_cache.valid=1;
+    }
+    VtcFrameKey check={0};
+    if(!running||!ui_enabled||ui_state==4||!menu||!frame_ok(f,&check)||!vtc_frame_key_equal(key,check)||
+       submitted->base!=f->base||submitted->pitch!=f->pitch||submitted->width!=f->width||submitted->height!=f->height||submitted->pixelformat!=f->pixelformat){
+        menu_cache.valid=0;return;
+    }
+    const uint32_t *src=menu_canvas.base;uint32_t *dst=f->base;
+    for(unsigned y=0;y<h;y++)sceClibMemcpy(dst+(VTMC_Y+y)*f->pitch+VTMC_X,src+y*VTMC_W,VTMC_W*4u);
+}
+static int render_ui_get(uint64_t now,VtcUiSnapshot *out){
+    if(sceKernelTryLockLwMutex(&touch_lock,1)>=0){
+        VtcUiSnapshot s={.layout=layout,.draft=draft,.prefs=prefs,
+            .selecting=selecting,.dragging=dragging,.menu=menu,.region=use_region,
+            .adjusting=gesture>=0&&(gesture_kind==6||gesture_kind==7),.gesture_active=gesture>=0,
+            .epoch=__atomic_load_n(&render_ui_epoch,__ATOMIC_ACQUIRE),.stamp=now,.valid=1};
+        sceKernelUnlockLwMutex(&touch_lock,1);render_ui_cache=s;*out=s;return 1;
+    }
+    if(vt_ui_snapshot_reusable(&render_ui_cache,__atomic_load_n(&render_ui_epoch,__ATOMIC_ACQUIRE),now)){
+        *out=render_ui_cache;return 2;
+    }
+    return 0;
+}
 static int display_submit(const SceDisplayFrameBuf *f,SceDisplaySetBufSync sync){
     /* Serialize our own drawing only. Never block another game submit on us.
        This is not a GPU fence and cannot pin game-owned framebuffer memory. */
@@ -509,23 +573,21 @@ static int display_submit(const SceDisplayFrameBuf *f,SceDisplaySetBufSync sync)
     int painted=0,clean=0;
     VtcFrameKey key={0},check={0};
     uint64_t now=(uint64_t)sceKernelGetSystemTimeWide();
-    if(!ui_enabled||!frame_ok(f,&key)){
-        vtc_frame_reset(&frame_gate);outline_active=0;
+    if(!running||!ui_enabled||!frame_ok(f,&key)){
+        vtc_frame_reset(&frame_gate);outline_active=0;vt_ui_snapshot_clear(&render_ui_cache);menu_cache.valid=0;
     }else{
         SceDisplayFrameBuf fb=*f;
         if(vtc_frame_observe(&frame_gate,key,fb.pitch,(unsigned)sync,now)){
-            int mode=ui_state;
-            if(mode==4){clean=1;outline_active=0;}
-            else if(sceKernelTryLockLwMutex(&touch_lock,1)>=0){
-                VtcLayout v=layout,box=draft;VtcPrefs pp=prefs;
-                int selecting_now=selecting,dragging_now=dragging,menu_now=menu,region_now=use_region;
-                int adjusting=gesture>=0&&(gesture_kind==6||gesture_kind==7);
-                sceKernelUnlockLwMutex(&touch_lock,1);
-                /* Recheck mapping and descriptor immediately before drawing.
-                   Never reuse a stale snapshot after a failed input lock. */
-                if(!layout_valid(v)||!prefs_valid(pp)||!frame_ok(&fb,&check)||!vtc_frame_key_equal(key,check)||
+            int mode=ui_state,snapshot_result=0;VtcUiSnapshot snap;
+            if(mode==4){clean=1;outline_active=0;vt_ui_snapshot_clear(&render_ui_cache);menu_cache.valid=0;}
+            else if((snapshot_result=render_ui_get(now,&snap))!=0){
+                VtcLayout v=snap.layout,box=snap.draft;VtcPrefs pp=snap.prefs;
+                int selecting_now=snap.selecting,dragging_now=snap.dragging,menu_now=snap.menu,region_now=snap.region;
+                int adjusting=snap.adjusting;
+                if(!running||!ui_enabled||ui_state==4||(snapshot_result==2&&snap.epoch!=__atomic_load_n(&render_ui_epoch,__ATOMIC_ACQUIRE))||
+                   !layout_valid(v)||!prefs_valid(pp)||!frame_ok(&fb,&check)||!vtc_frame_key_equal(key,check)||
                    f->base!=fb.base||f->pitch!=fb.pitch||f->width!=fb.width||f->height!=fb.height||f->pixelformat!=fb.pixelformat){
-                    vtc_frame_reset(&frame_gate);outline_active=0;
+                    vtc_frame_reset(&frame_gate);outline_active=0;vt_ui_snapshot_clear(&render_ui_cache);menu_cache.valid=0;
                 }else{
                     const SceDisplayFrameBuf *dstf=&fb;
                     unsigned bx=v.bx,by=v.by;
@@ -575,20 +637,22 @@ static int display_submit(const SceDisplayFrameBuf *f,SceDisplaySetBufSync sync)
                     else gear_icon(dstf,rx,ry,0xff493e32u);
                     if(region_now&&v.w)rect(dstf,rx+33,ry+3,6,6,settings_revision==settings_saved?0xff55ff55u:0xff55bfffu);
                     if(selecting_now){rect(dstf,194,0,572,36,0xff201b16u);center_label(dstf,194,0,572,36,label_select,0xffffffffu);}
-                    if(menu_now)draw_menu(dstf,pp,v,region_now);
+                    if(menu_now)draw_menu_cached(dstf,f,key,pp,v,region_now,now);
+                    else menu_cache.valid=0;
                 }
             }
         }
+        if(frame_gate.stable<VTC_STABLE_FRAMES){vt_ui_snapshot_clear(&render_ui_cache);menu_cache.valid=0;}
     }
     int rc=TAI_CONTINUE(int,display_ref,f,sync);
     drawn=rc>=0 && painted;
-    if(rc<0){vtc_frame_reset(&frame_gate);outline_active=0;}
+    if(rc<0){vtc_frame_reset(&frame_gate);outline_active=0;vt_ui_snapshot_clear(&render_ui_cache);menu_cache.valid=0;}
     if(rc>=0 && clean)clean_frames++;
     __sync_lock_release(&render_busy);
     return rc;
 }
 static void release_ui(void){
-    ui_enabled=0;drawn=0;
+    ui_enabled=0;drawn=0;render_ui_change();
     if(read_hook>=0){taiHookRelease(read_hook,read_ref);read_hook=-1;}
     if(peek_hook>=0){taiHookRelease(peek_hook,peek_ref);peek_hook=-1;}
     if(display_hook>=0){taiHookRelease(display_hook,display_ref);display_hook=-1;}
@@ -813,7 +877,7 @@ static int sync_local_prefs(int save){
     int rc=vtb_client_prefs(a,save);if(rc){__atomic_store_n(&prefs_status,rc==VTB_NO_SELECTION&&!save?0u:2u,__ATOMIC_RELEASE);return rc;}
     if(sceKernelLockLwMutex(&touch_lock,1,0)<0)return -1;
     if(save)settings_saved=revision;
-    else if(!settings_revision&&gesture<0&&!selecting){layout=(VtcLayout){a[0],a[1],a[2],a[3],a[4],a[5]};prefs=(VtcPrefs){a[6],a[7],a[8],a[9],a[10],a[11]&255u,a[12],a[13],a[14]};use_region=a[15];if(!startup_policy_rc){startup_fuzzy=vtp_effective_fuzzy(a,policy_generation,startup_fuzzy);if(a[17]==policy_generation&&startup_mode!=VTH_OFF&&a[16]!=VTH_OFF)startup_mode=a[16];}}
+    else if(!settings_revision&&gesture<0&&!selecting){render_ui_change();layout=(VtcLayout){a[0],a[1],a[2],a[3],a[4],a[5]};prefs=(VtcPrefs){a[6],a[7],a[8],a[9],a[10],a[11]&255u,a[12],a[13],a[14]};use_region=a[15];if(!startup_policy_rc){startup_fuzzy=vtp_effective_fuzzy(a,policy_generation,startup_fuzzy);if(a[17]==policy_generation&&startup_mode!=VTH_OFF&&a[16]!=VTH_OFF)startup_mode=a[16];}}
     __atomic_store_n(&prefs_status,1u,__ATOMIC_RELEASE);
     sceKernelUnlockLwMutex(&touch_lock,1);return 0;
 }
@@ -843,7 +907,7 @@ static int sync_layout(int save){
     gp.opacity=100; /* Legacy protocol field: never re-enable blending. */
     if(sceKernelLockLwMutex(&touch_lock,1,0)<0)return -1;
     if(save){settings_saved=revision;}
-    else if(revision==settings_revision && !settings_revision && gesture<0 && !selecting&&!menu){layout=got;prefs=gp;use_region=layout_has_region(got);}
+    else if(revision==settings_revision && !settings_revision && gesture<0 && !selecting&&!menu){render_ui_change();layout=got;prefs=gp;use_region=layout_has_region(got);}
     else if(!settings_revision){sceKernelUnlockLwMutex(&touch_lock,1);return -1;}
     sceKernelUnlockLwMutex(&touch_lock,1);
     return 0;
@@ -1322,6 +1386,7 @@ static int thread_main(SceSize args,void *argp) {
 #ifdef VTH_PERSIST
     if(has_title){startup_policy_rc=vtb_client_policy_revision(&startup_mode,&startup_fuzzy,&policy_generation);sync_local_prefs(0);__atomic_store_n(&hook_mode,startup_mode,__ATOMIC_RELEASE);__atomic_store_n(&hook_fuzzy,vto_fuzzy_threshold(startup_fuzzy),__ATOMIC_RELEASE);}
 #endif
+    menu_cache_init();
     int ui_rc=install_ui();report(ui_rc<0?43:44,ui_rc);
 #ifdef PSV_DESKTOP
     network_ready=prepare_network()==0;
@@ -1456,7 +1521,7 @@ failed:
     locks_ready=0;sceKernelDeleteLwMutex(&panel_lock);sceKernelDeleteLwMutex(&touch_lock);return SCE_KERNEL_START_NO_RESIDENT;
 }
 int module_stop(SceSize argc,const void *args) {
-    (void)argc;(void)args;running=0;
+    (void)argc;(void)args;running=0;ui_enabled=0;drawn=0;render_ui_change();
 #if defined(VTH_OFFLINE_TRIAL) && defined(VTH_GENERIC_HOOKS)
     hook_wake();
 #endif
@@ -1468,6 +1533,14 @@ int module_stop(SceSize argc,const void *args) {
     /* Do not terminate a game-owned network session. If we own it, release only
        at explicit unload; normal game exit reclaims the process's memory. */
     release_ui();
+    /* Do not free the owned cache while an in-flight display callback can
+       still use it. Refuse unload if ownership cannot be acquired. */
+    if(__sync_lock_test_and_set(&render_busy,1))return SCE_KERNEL_STOP_FAIL;
+    if(menu_cache_block>=0){
+        if(sceKernelFreeMemBlock(menu_cache_block)<0){__sync_lock_release(&render_busy);return SCE_KERNEL_STOP_FAIL;}
+        menu_cache_block=-1;menu_canvas.base=0;
+    }
+    __sync_lock_release(&render_busy);
 #if defined(VTH_OFFLINE_TRIAL) && defined(VTH_GENERIC_HOOKS)
     SceUID event=__atomic_exchange_n(&hook_wake_event,-1,__ATOMIC_ACQ_REL);
     if(event>=0)sceKernelDeleteEventFlag(event);

@@ -2,12 +2,12 @@ name: Integrated desktop test release
 on:
   workflow_dispatch:
   push:
-    tags: ['v1.0.0-pre4-test-*', 'v1.0.0-beta3-test-*', 'v1.0.0-beta4-test-*', 'v1.0.0-beta5-test-*', 'v1.0.0-beta6-test-*', 'v1.0.0-beta7-test-*', 'v1.0.0-beta8-test-*', 'v1.0.0-beta9-test-*', 'v1.0.0-beta10-test-*', 'v1.0.0-beta11-test-*', 'v1.0.0-beta12-test-*', 'v1.0.0-beta13-test-*', 'v1.0.0-beta14-test-*', 'v1.0.0-beta15-test-*', 'v1.0.0-beta16-test-*', 'v1.0.0-beta18-test-*']
+    tags: ['v1.0.0-pre4-test-*', 'v1.0.0-beta3-test-*', 'v1.0.0-beta4-test-*', 'v1.0.0-beta5-test-*', 'v1.0.0-beta6-test-*', 'v1.0.0-beta7-test-*', 'v1.0.0-beta8-test-*', 'v1.0.0-beta9-test-*', 'v1.0.0-beta10-test-*', 'v1.0.0-beta11-test-*', 'v1.0.0-beta12-test-*', 'v1.0.0-beta13-test-*', 'v1.0.0-beta14-test-*', 'v1.0.0-beta15-test-*', 'v1.0.0-beta16-test-*', 'v1.0.0-beta18-test-*', 'v1.0.0-beta19-test-*']
 permissions:
   contents: read
 jobs:
   beta8-vpk:
-    if: startsWith(github.ref, 'refs/tags/v1.0.0-beta8-test-') || startsWith(github.ref, 'refs/tags/v1.0.0-beta9-test-') || startsWith(github.ref, 'refs/tags/v1.0.0-beta10-test-') || startsWith(github.ref, 'refs/tags/v1.0.0-beta11-test-') || startsWith(github.ref, 'refs/tags/v1.0.0-beta12-test-') || startsWith(github.ref, 'refs/tags/v1.0.0-beta13-test-') || startsWith(github.ref, 'refs/tags/v1.0.0-beta14-test-') || startsWith(github.ref, 'refs/tags/v1.0.0-beta15-test-') || startsWith(github.ref, 'refs/tags/v1.0.0-beta16-test-') || startsWith(github.ref, 'refs/tags/v1.0.0-beta18-test-')
+    if: startsWith(github.ref, 'refs/tags/v1.0.0-beta8-test-') || startsWith(github.ref, 'refs/tags/v1.0.0-beta9-test-') || startsWith(github.ref, 'refs/tags/v1.0.0-beta10-test-') || startsWith(github.ref, 'refs/tags/v1.0.0-beta11-test-') || startsWith(github.ref, 'refs/tags/v1.0.0-beta12-test-') || startsWith(github.ref, 'refs/tags/v1.0.0-beta13-test-') || startsWith(github.ref, 'refs/tags/v1.0.0-beta14-test-') || startsWith(github.ref, 'refs/tags/v1.0.0-beta15-test-') || startsWith(github.ref, 'refs/tags/v1.0.0-beta16-test-') || startsWith(github.ref, 'refs/tags/v1.0.0-beta18-test-') || startsWith(github.ref, 'refs/tags/v1.0.0-beta19-test-')
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -19,7 +19,9 @@ jobs:
         shell: bash
         run: |
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          if [[ "$GITHUB_REF_NAME" == "v1.0.0-beta18-test-${GITHUB_SHA:0:7}" ]]; then
+          if [[ "$GITHUB_REF_NAME" == "v1.0.0-beta19-test-${GITHUB_SHA:0:7}" ]]; then
+            expected=e8427595494b60b42f708e0b1445f2e5bd5d701c191f49e465e07acb5608d1e5
+          elif [[ "$GITHUB_REF_NAME" == "v1.0.0-beta18-test-${GITHUB_SHA:0:7}" ]]; then
             expected=a2aadaf73eefb5352cdc711326243a455f4c03344ac3209aec18c6064b4a7b2c
           elif [[ "$GITHUB_REF_NAME" == "v1.0.0-beta16-test-${GITHUB_SHA:0:7}" ]]; then
             expected=3ba422c3d10ef91c7ff268a8580fcd291fea7dfc5691d17c8317243aad5f7a26
@@ -47,6 +49,8 @@ jobs:
           (cd release-output && sha256sum VitaTranslate.vpk > SHA256SUMS.txt)
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             gh release upload "$GITHUB_REF_NAME" release-output/VitaTranslate.vpk --clobber
+          elif [[ "$GITHUB_REF_NAME" == v1.0.0-beta19-test-* ]]; then
+            gh release create "$GITHUB_REF_NAME" release-output/VitaTranslate.vpk release-output/SHA256SUMS.txt --verify-tag --prerelease --title "Vita Translate v1.0.0 Beta 19 — 齒輪選單閃爍改善" --notes "整合齒輪選單預繪製快取及 UI 狀態快照，不再定時重畫未變更的選單，保留正常設定操作。使用者回報凍結診斷版不再閃爍；但快速返回主畫面曾發生關機，正式版新增停止繪製、複製前複查及資源釋放保護，尚未實機確認關機問題。此為測試版，若發生異常請停止使用並回退 Beta 18。VPK 01.25 已通過主機回歸測試、交叉編譯及配對模板驗證，尚待實機驗收。保留 PCSG00708、PCSG00510 修正，不需重建索引。桌面安裝包於 CI 通過後加入。"
           elif [[ "$GITHUB_REF_NAME" == v1.0.0-beta18-test-* ]]; then
             gh release create "$GITHUB_REF_NAME" release-output/VitaTranslate.vpk release-output/SHA256SUMS.txt --verify-tag --prerelease --title "Vita Translate v1.0.0 Beta 18 — 新增遊戲支援與同步台詞修正" --notes "包含 Beta 17 PCSG00708 Mono AOT 文字擷取支援，以及 PCSG00510 01.00 第一​​句漏翻、慢一句修正。保留既有離線索引，不需重建。診斷版已實機驗證上述擷取機制，正式 VPK 01.24 已通過主機測試、編譯及配對驗證，尚待正式包驗收。齒輪閃爍及自動關機的實驗性渲染修改未納入本版。覆蓋安裝、開啟管理器套用、重開機後再次開啟管理器；若曾手動配置診斷插件，先恢復正式插件配置。桌面安裝包於 CI 通過後加入。"
           elif [[ "$GITHUB_REF_NAME" == v1.0.0-beta16-test-* ]]; then
@@ -69,7 +73,7 @@ jobs:
             gh release create "$GITHUB_REF_NAME" release-output/VitaTranslate.vpk release-output/SHA256SUMS.txt --verify-tag --prerelease --title "Vita Translate v1.0.0 Beta 8 — PR 整合與 CALL Hook 修正" --notes "整合 PR #1：LunaTranslator 翻譯後端、Windows 編譯改善、翻譯回傳加速；保留實驗性本地 OCR 與自動截圖（預設未啟用）。恢復 CALL Hook，修正 Collar × Malice 序章及紅色用語漏翻譯，改善舊核心安全清理與不存在工作回傳超時。VPK 01.12 已通過覆蓋升級、核心載入、自動清理及離線翻譯實機測試。直接覆蓋安裝，開啟管理器套用、重開機，再開啟管理器；不需重建索引。桌面安裝包在 CI 通過後加入本 Release，AI/LunaTranslator、Windows 與實驗性 OCR 實機驗證仍待完成。"
           fi
   package:
-    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v1.0.0-pre4-test-') || startsWith(github.ref, 'refs/tags/v1.0.0-beta3-test-') || startsWith(github.ref, 'refs/tags/v1.0.0-beta4-test-') || startsWith(github.ref, 'refs/tags/v1.0.0-beta5-test-') || startsWith(github.ref, 'refs/tags/v1.0.0-beta6-test-') || startsWith(github.ref, 'refs/tags/v1.0.0-beta7-test-') || startsWith(github.ref, 'refs/tags/v1.0.0-beta8-test-') || startsWith(github.ref, 'refs/tags/v1.0.0-beta9-test-') || startsWith(github.ref, 'refs/tags/v1.0.0-beta10-test-') || startsWith(github.ref, 'refs/tags/v1.0.0-beta11-test-') || startsWith(github.ref, 'refs/tags/v1.0.0-beta12-test-') || startsWith(github.ref, 'refs/tags/v1.0.0-beta13-test-') || startsWith(github.ref, 'refs/tags/v1.0.0-beta14-test-') || startsWith(github.ref, 'refs/tags/v1.0.0-beta15-test-') || startsWith(github.ref, 'refs/tags/v1.0.0-beta16-test-') || startsWith(github.ref, 'refs/tags/v1.0.0-beta18-test-')
+    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v1.0.0-pre4-test-') || startsWith(github.ref, 'refs/tags/v1.0.0-beta3-test-') || startsWith(github.ref, 'refs/tags/v1.0.0-beta4-test-') || startsWith(github.ref, 'refs/tags/v1.0.0-beta5-test-') || startsWith(github.ref, 'refs/tags/v1.0.0-beta6-test-') || startsWith(github.ref, 'refs/tags/v1.0.0-beta7-test-') || startsWith(github.ref, 'refs/tags/v1.0.0-beta8-test-') || startsWith(github.ref, 'refs/tags/v1.0.0-beta9-test-') || startsWith(github.ref, 'refs/tags/v1.0.0-beta10-test-') || startsWith(github.ref, 'refs/tags/v1.0.0-beta11-test-') || startsWith(github.ref, 'refs/tags/v1.0.0-beta12-test-') || startsWith(github.ref, 'refs/tags/v1.0.0-beta13-test-') || startsWith(github.ref, 'refs/tags/v1.0.0-beta14-test-') || startsWith(github.ref, 'refs/tags/v1.0.0-beta15-test-') || startsWith(github.ref, 'refs/tags/v1.0.0-beta16-test-') || startsWith(github.ref, 'refs/tags/v1.0.0-beta18-test-') || startsWith(github.ref, 'refs/tags/v1.0.0-beta19-test-')
     strategy:
       fail-fast: false
       matrix:
@@ -152,7 +156,7 @@ jobs:
           mkdir -p release-output
           ditto -c -k --sequesterRsrc --keepParent dist/VitaTranslate.app release-output/VitaTranslate-macOS-arm64.zip
           unzip -tq release-output/VitaTranslate-macOS-arm64.zip
-          if [[ "$GITHUB_REF_NAME" == v1.0.0-beta5-test-* || "$GITHUB_REF_NAME" == v1.0.0-beta6-test-* || "$GITHUB_REF_NAME" == v1.0.0-beta7-test-* || "$GITHUB_REF_NAME" == v1.0.0-beta8-test-* || "$GITHUB_REF_NAME" == v1.0.0-beta9-test-* || "$GITHUB_REF_NAME" == v1.0.0-beta10-test-* || "$GITHUB_REF_NAME" == v1.0.0-beta11-test-* || "$GITHUB_REF_NAME" == v1.0.0-beta12-test-* || "$GITHUB_REF_NAME" == v1.0.0-beta13-test-* || "$GITHUB_REF_NAME" == v1.0.0-beta14-test-* || "$GITHUB_REF_NAME" == v1.0.0-beta15-test-* || "$GITHUB_REF_NAME" == v1.0.0-beta16-test-* || "$GITHUB_REF_NAME" == v1.0.0-beta18-test-* ]]; then
+          if [[ "$GITHUB_REF_NAME" == v1.0.0-beta5-test-* || "$GITHUB_REF_NAME" == v1.0.0-beta6-test-* || "$GITHUB_REF_NAME" == v1.0.0-beta7-test-* || "$GITHUB_REF_NAME" == v1.0.0-beta8-test-* || "$GITHUB_REF_NAME" == v1.0.0-beta9-test-* || "$GITHUB_REF_NAME" == v1.0.0-beta10-test-* || "$GITHUB_REF_NAME" == v1.0.0-beta11-test-* || "$GITHUB_REF_NAME" == v1.0.0-beta12-test-* || "$GITHUB_REF_NAME" == v1.0.0-beta13-test-* || "$GITHUB_REF_NAME" == v1.0.0-beta14-test-* || "$GITHUB_REF_NAME" == v1.0.0-beta15-test-* || "$GITHUB_REF_NAME" == v1.0.0-beta16-test-* || "$GITHUB_REF_NAME" == v1.0.0-beta18-test-* || "$GITHUB_REF_NAME" == v1.0.0-beta19-test-* ]]; then
             cp desktop-assets/VitaTranslate.vpk release-output/VitaTranslate.vpk
           fi
       - name: Package Windows
@@ -197,7 +201,7 @@ jobs:
           test -s VitaTranslate-Windows-x64.zip
           sha256sum *.zip > SHA256SUMS.txt
           short="${GITHUB_SHA:0:7}"
-          if [ "$GITHUB_REF_TYPE" = tag ] && { [ "$GITHUB_REF_NAME" = "v1.0.0-beta8-test-${short}" ] || [ "$GITHUB_REF_NAME" = "v1.0.0-beta9-test-${short}" ] || [ "$GITHUB_REF_NAME" = "v1.0.0-beta10-test-${short}" ] || [ "$GITHUB_REF_NAME" = "v1.0.0-beta11-test-${short}" ] || [ "$GITHUB_REF_NAME" = "v1.0.0-beta12-test-${short}" ] || [ "$GITHUB_REF_NAME" = "v1.0.0-beta13-test-${short}" ] || [ "$GITHUB_REF_NAME" = "v1.0.0-beta14-test-${short}" ] || [ "$GITHUB_REF_NAME" = "v1.0.0-beta15-test-${short}" ] || [ "$GITHUB_REF_NAME" = "v1.0.0-beta16-test-${short}" ] || [ "$GITHUB_REF_NAME" = "v1.0.0-beta18-test-${short}" ]; }; then
+          if [ "$GITHUB_REF_TYPE" = tag ] && { [ "$GITHUB_REF_NAME" = "v1.0.0-beta8-test-${short}" ] || [ "$GITHUB_REF_NAME" = "v1.0.0-beta9-test-${short}" ] || [ "$GITHUB_REF_NAME" = "v1.0.0-beta10-test-${short}" ] || [ "$GITHUB_REF_NAME" = "v1.0.0-beta11-test-${short}" ] || [ "$GITHUB_REF_NAME" = "v1.0.0-beta12-test-${short}" ] || [ "$GITHUB_REF_NAME" = "v1.0.0-beta13-test-${short}" ] || [ "$GITHUB_REF_NAME" = "v1.0.0-beta14-test-${short}" ] || [ "$GITHUB_REF_NAME" = "v1.0.0-beta15-test-${short}" ] || [ "$GITHUB_REF_NAME" = "v1.0.0-beta16-test-${short}" ] || [ "$GITHUB_REF_NAME" = "v1.0.0-beta18-test-${short}" ] || [ "$GITHUB_REF_NAME" = "v1.0.0-beta19-test-${short}" ]; }; then
             test -s VitaTranslate.vpk
             sha256sum *.zip VitaTranslate.vpk > SHA256SUMS.txt
             gh release upload "$GITHUB_REF_NAME" *.zip SHA256SUMS.txt --clobber
