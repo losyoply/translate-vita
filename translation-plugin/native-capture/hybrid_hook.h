@@ -20,6 +20,8 @@ size_t vth_call_poll(char *,size_t,VthCallMatch,void *);
  * poll: -1 discontinuity, 0 no event, 1 decoded fragment. */
 int vth_fragment_active(void);
 int vth_fragment_poll(char *,size_t,size_t *,uint64_t *);
+/* Native capture notification: after publication, outside capture lock. */
+void vth_native_notify(void);
 #endif
 size_t vth_site_poll(char *out,size_t cap);
 /* Disable observation first. Failed close retains residency and must be

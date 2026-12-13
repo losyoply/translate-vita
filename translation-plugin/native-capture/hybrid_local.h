@@ -8,4 +8,5 @@
  * Key has n+1 bytes; resolves successful layout variant in place. */
 size_t vth_local_call_match(VtoGameLookup *,char *,size_t);
 VthStatus vth_local_query(VtoGameLookup *,VthTicket,const char *,size_t,VtcPrefs,VthGlyphRead,void *,uint8_t *,size_t,VthBitmap *,VthRenderReport *);
+VthStatus vth_local_query_cancel(VtoGameLookup *,VthTicket,const char *,size_t,VtcPrefs,VthGlyphRead,void *,uint8_t *,size_t,VthBitmap *,VthRenderReport *,VtoCancel,void *);
 #endif

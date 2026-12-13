@@ -201,7 +201,7 @@ uintptr_t vjo_hooks_observe(unsigned slot,uint32_t *frame){
     __atomic_add_fetch(&callbacks,1,__ATOMIC_ACQUIRE);
     Site *s=&sites[slot&(SITES-1)];const struct _tai_hook_user *cur=(const struct _tai_hook_user*)s->ref;
     const struct _tai_hook_user *next=(const struct _tai_hook_user*)cur->next;uintptr_t cont=(uintptr_t)(next?next->func:cur->old);
-    if(__atomic_load_n(&live,__ATOMIC_ACQUIRE)&&slot<nsites){uint32_t expect=0;
+    if(__atomic_load_n(&live,__ATOMIC_ACQUIRE)&&slot<nsites){uint32_t expect=0;int notify=0;
         if(__atomic_compare_exchange_n(&scratch_lock,&expect,1,0,__ATOMIC_ACQUIRE,__ATOMIC_RELAXED)){
             unsigned enc=0;frame[15]=s->address;
             unsigned n=vt_site_capture(s->luna,s->ver,frame,read_game,0,scratch,sizeof(scratch),&enc);
@@ -214,9 +214,11 @@ uintptr_t vjo_hooks_observe(unsigned slot,uint32_t *frame){
             if(fragment_mode&&s->haruka_color){
                 if(n)vtf_offer(&fragment_queue,sceKernelGetSystemTimeWide(),scratch,n,enc);
                 else vtf_gap(&fragment_queue);
-            }else if(n)vjo_stream_offer(&slots[slot],&clock,scratch,n,enc);
+                notify=1;
+            }else if(n)notify=vjo_stream_offer(&slots[slot],&clock,scratch,n,enc)>0;
             __atomic_store_n(&scratch_lock,0,__ATOMIC_RELEASE);
-        }else if(fragment_mode&&s->haruka_color)vtf_gap(&fragment_queue);
+        }else if(fragment_mode&&s->haruka_color){vtf_gap(&fragment_queue);notify=1;}
+        if(notify)vth_native_notify();
     }
     __atomic_sub_fetch(&callbacks,1,__ATOMIC_RELEASE);return cont;
 }

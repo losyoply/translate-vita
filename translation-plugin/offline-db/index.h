@@ -12,6 +12,7 @@ typedef enum { VTO_ERROR=-1,VTO_INVALID=-2,VTO_EXISTS=-3,VTO_LIMIT=-4,VTO_CANCEL
                VTO_MISS=0,VTO_EXACT=1,VTO_AMBIGUOUS=2 } VtoResult;
 typedef int (*VtoProgress)(void *,uint32_t);
 typedef void (*VtoTotal)(void *,uint32_t);
+typedef int (*VtoCancel)(void *);
 typedef struct {sqlite3 *db;sqlite3_stmt *lookup,*insert,*conflict,*norm_insert,*norm_conflict,*norm_lookup,*fuzzy_lookup,*prefix_lookup,*norm_prefix_lookup;unsigned writing,fuzzy_indexed;uint32_t rows;VtoProgress progress;void *progress_ctx;VtoTotal total;} VtoIndex;
 /* Create a NEW staging file exclusively. Commit is required before use;
  * the caller must publish the file only on success, and keep the source. */
@@ -34,6 +35,8 @@ int vto_has_prefix(VtoIndex *,const char *,size_t);
  * fuzzy=0 off, 1 legacy default, or percentage 50..100. Old normalized
  * indexes need no rebuild; a new length index accelerates candidate reads. */
 int vto_lookup_match(VtoIndex *,const char *,size_t,char *,size_t,size_t *,int fuzzy);
+/* Optional worker-owned cancellation, consulted only for fuzzy fallback. */
+int vto_lookup_match_cancel(VtoIndex *,const char *,size_t,char *,size_t,size_t *,int fuzzy,VtoCancel,void *);
 void vto_close(VtoIndex *);
 /* A strict flat UTF-8 JSON object (source -> translation) is the initial
  * supported format. The original is read only. Call finish only on success. */

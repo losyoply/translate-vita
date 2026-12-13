@@ -13,6 +13,9 @@ int main(void){
     /* 100,000 distinct lines, 1ms apart: no queued requests, no auto AI. */
     for(uint32_t i=1;i<=100000;i++){now+=1000;assert(vth_dialogue(&s,i));vth_skip_changed(&g,now);assert(!vth_skip_ready(&g,now,0));assert(s.hook_due&&!s.pending[VTH_HOOK].id&&s.pending[VTH_AI].id==ai.id);}
     assert(!vth_skip_ready(&g,now+VTH_QUIET_US-1,0));assert(vth_skip_ready(&g,now+VTH_QUIET_US,0));
+    assert(vth_skip_remaining(&g,now)==VTH_QUIET_US&&vth_skip_remaining(&g,now+30000)==60000);
+    assert(vth_skip_remaining(&g,now+VTH_QUIET_US-1)==1&&vth_skip_remaining(&g,now+VTH_QUIET_US)==0);
+    assert(vth_skip_remaining(&g,now-1)==VTH_QUIET_US);
     VthTicket old=vth_hook_take(&s,0);assert(old.id&&s.dialogue==100000);assert(!vth_hook_take(&s,0).id);
     /* A new line during DB I/O invalidates its old result. */
     now+=VTH_QUIET_US+1000;assert(vth_dialogue(&s,100001));vth_skip_changed(&g,now);assert(!vth_publish(&s,old,b,pixels,panel,sizeof(panel)));

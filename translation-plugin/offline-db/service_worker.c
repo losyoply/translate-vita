@@ -8,14 +8,15 @@ int vto_worker_bind(VtoWorker *w,const char *path,const char *title,uint32_t epo
     w->epoch=epoch;
     int rc=vto_open(&w->db,path,title);w->ready=rc==VTO_EXACT;return rc;
 }
-int vto_worker_query(VtoWorker *w,const VtoRequest *q,VtoReply *r){
+int vto_worker_query_cancel(VtoWorker *w,const VtoRequest *q,VtoReply *r,VtoCancel cancel,void *ctx){
     if(!r)return 0;
     memset(r,0,sizeof(*r));
     /* Stale or malformed requests produce no reply and no DB access. */
     if(!w||!vto_request_valid(q)||q->epoch!=w->epoch)return 0;
     r->abi=VTO_SERVICE_ABI;r->epoch=q->epoch;r->sequence=q->sequence;r->status=VTO_REPLY_UNAVAILABLE;
     if(!w->ready)return 1;
-    size_t n=0;int rc=vto_lookup_match(&w->db,q->key,q->length,w->out,sizeof(w->out),&n,(int)w->fuzzy);
+    size_t n=0;int rc=vto_lookup_match_cancel(&w->db,q->key,q->length,w->out,sizeof(w->out),&n,(int)w->fuzzy,cancel,ctx);
+    if(rc==VTO_CANCELLED){memset(w->out,0,sizeof(w->out));memset(r,0,sizeof(*r));return -1;}
     switch(rc){
     case VTO_EXACT:r->status=VTO_REPLY_EXACT;r->length=(uint32_t)n;memcpy(r->text,w->out,n);break;
     case VTO_MISS:r->status=VTO_REPLY_MISSING;break;
@@ -26,3 +27,4 @@ int vto_worker_query(VtoWorker *w,const VtoRequest *q,VtoReply *r){
     }
     memset(w->out,0,sizeof(w->out));return 1;
 }
+int vto_worker_query(VtoWorker *w,const VtoRequest *q,VtoReply *r){return vto_worker_query_cancel(w,q,r,0,0);}

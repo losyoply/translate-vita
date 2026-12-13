@@ -9,4 +9,6 @@ typedef struct { VtoIndex db;uint32_t epoch;unsigned ready,fuzzy;char out[VTO_TE
 int vto_worker_bind(VtoWorker *,const char *path,const char *title,uint32_t epoch);
 void vto_worker_close(VtoWorker *);
 int vto_worker_query(VtoWorker *,const VtoRequest *,VtoReply *);
+/* -1 cancelled (no usable reply), 0 invalid, 1 reply. Existing ABI unchanged. */
+int vto_worker_query_cancel(VtoWorker *,const VtoRequest *,VtoReply *,VtoCancel,void *);
 #endif

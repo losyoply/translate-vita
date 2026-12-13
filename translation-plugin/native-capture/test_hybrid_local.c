@@ -11,6 +11,7 @@
 static VtoGameLookup g;
 static VthState s;
 static uint8_t staging[PREF_PAGE_BYTES*VTC_PANEL_PAGES],panel[sizeof(staging)],ai[sizeof(staging)];
+static int always_cancel(void *ctx){(void)ctx;return 1;}
 int main(void){
     char dir[]="/tmp/vth-local-XXXXXX",path[256],source[256];assert(mkdtemp(dir));snprintf(path,sizeof(path),"%s/index.sqlite",dir);snprintf(source,sizeof(source),"%s/source.json",dir);
     VtoIndex idx={0};assert(vto_create(&idx,path,"PCSG01157")==VTO_EXACT);
@@ -50,6 +51,13 @@ int main(void){
     assert(!vth_local_call_match(&g,"\xff",1));
     assert(!vth_local_call_match(&g,0,0));
     assert(g.worker.fuzzy==50&&!memcmp(&before,&g.reply,sizeof(before))&&!memcmp(&req_before,&g.request,sizeof(req_before)));
+    /* A cancelled fuzzy lookup has no usable reply/bitmap; the new
+     * dialogue can query and publish normally on the same worker. */
+    assert(vth_dialogue(&s,7));t=vth_hook_take(&s,1);
+    assert(vth_local_query_cancel(&g,t,"こんにちは",strlen("こんにちは"),p,vth_font_read,0,staging,sizeof(staging),&b,&r,always_cancel,0)==VTH_CANCELLED&&!b.pages&&!g.reply.length);
+    assert(vth_dialogue(&s,8));assert(!vth_publish(&s,t,b,staging,panel,sizeof(panel)));t=vth_hook_take(&s,1);
+    assert(vth_local_query_cancel(&g,t,key,strlen(key),p,vth_font_read,0,staging,sizeof(staging),&b,&r,always_cancel,0)==VTH_OK);
+    assert(vth_publish(&s,t,b,staging,panel,sizeof(panel)));
     puts("CALL candidate gate: exact/normalized only, miss/ambiguity/invalid rejected, pending reply preserved PASS");
     vto_worker_close(&g.worker);assert(!unlink(path)&&!rmdir(dir));puts("JSON -> independent SQLite -> native CJK bitmap -> shared panel: BOM/escapes, original removed, exact/normalized, multiline, ambiguity, manual/AI, stale result PASS");return 0;
 }

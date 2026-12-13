@@ -10,6 +10,7 @@
 #include <psp2/kernel/modulemgr.h>
 #include <psp2/kernel/sysmem.h>
 #include <psp2/kernel/threadmgr.h>
+#include <psp2/kernel/error.h>
 #include <psp2/net/net.h>
 #include <psp2/sysmodule.h>
 #include <psp2/touch.h>
@@ -142,6 +143,11 @@ static uint32_t local_line_id,local_shown_id;
 static VthSkipGate local_skip;
 #ifdef VTH_GENERIC_HOOKS
 static VtfAssembly local_fragments;
+static SceUID hook_wake_event=-1;
+static uint32_t native_epoch;
+static void hook_wake(void){SceUID id=__atomic_load_n(&hook_wake_event,__ATOMIC_ACQUIRE);if(id>=0)sceKernelSetEventFlag(id,1);}
+void vth_native_notify(void){__atomic_add_fetch(&native_epoch,1u,__ATOMIC_RELEASE);hook_wake();}
+static int local_query_cancel(void *ctx){return !running||__atomic_load_n(&native_epoch,__ATOMIC_ACQUIRE)!=*(const uint32_t*)ctx;}
 #endif
 #endif
 static int32_t stage_rc;
@@ -195,7 +201,11 @@ static void subtitle_hide(void){if(sceKernelLockLwMutex(&panel_lock,1,0)>=0){vth
 static void panel_metadata(VthBitmap b){pages=b.pages;page=0;rendered_w=b.w;rendered_h=b.h;subtitle_update();}
 
 /* Callers hold touch_lock. Capture worker and display use coherent snapshots. */
-static void request_reflow(void){reflow_deadline=(uint64_t)sceKernelGetSystemTimeWide()+VTC_REFLOW_DELAY_US;}
+static void request_reflow(void){reflow_deadline=(uint64_t)sceKernelGetSystemTimeWide()+VTC_REFLOW_DELAY_US;
+#if defined(VTH_OFFLINE_TRIAL) && defined(VTH_GENERIC_HOOKS)
+    hook_wake();
+#endif
+}
 static void clear_reflow(void){reflow_deadline=0;}
 static int take_reflow(VthSource source){
     int due=0;
@@ -244,7 +254,11 @@ static void touch_action(unsigned who){
 #define VT_MENU_SHIFT 0
 #endif
 static void menu_action(int x,int y){
-    if(vtc_inside(x,y,690,36,86,44)){menu=0;return;}
+    if(vtc_inside(x,y,690,36,86,44)){menu=0;
+#if defined(VTH_OFFLINE_TRIAL) && defined(VTH_GENERIC_HOOKS)
+        hook_wake();
+#endif
+        return;}
 #ifdef VTH_OFFLINE_TRIAL
 #ifdef VTH_PERSIST
     unsigned fuzzy_action=vth_fuzzy_action(menu,x,y);
@@ -258,10 +272,16 @@ static void menu_action(int x,int y){
                      * SQLite and will retry the current dialogue itself. */
                     vth_cancel(&hybrid,hybrid.pending[VTH_HOOK]);
                     if(hybrid.dialogue&&(hybrid.mode==VTH_AUTO||hybrid.mode==VTH_MANUAL))__atomic_store_n(&hook_request,1,__ATOMIC_RELEASE);
+#ifdef VTH_GENERIC_HOOKS
+                    vth_native_notify();
+#endif
                 }
             }
             sceKernelUnlockLwMutex(&panel_lock,1);
         }
+#ifdef VTH_GENERIC_HOOKS
+        hook_wake();
+#endif
         return;
     }
 #endif
@@ -278,6 +298,9 @@ static void menu_action(int x,int y){
             }
             sceKernelUnlockLwMutex(&panel_lock,1);
         }
+#ifdef VTH_GENERIC_HOOKS
+        hook_wake();
+#endif
         return;
     }
 #endif
@@ -1054,6 +1077,39 @@ static void local_reflow(void){
         sceKernelUnlockLwMutex(&panel_lock,1);
     }
 }
+#ifdef VTH_GENERIC_HOOKS
+/* Native captures wake immediately. Retain a bounded watchdog for missed
+ * notifications, memory checks, and UI state. CALL selection has timed
+ * candidate/learning logic, so keep its original polling cadence. */
+static void local_wait(void){
+    SceUID event=__atomic_load_n(&hook_wake_event,__ATOMIC_ACQUIRE);
+    if(event<0||vth_call_active()){sceKernelDelayThread(30000);return;}
+    SceUInt timeout=100000;
+    uint64_t now=sceKernelGetSystemTimeWide();
+    if(sceKernelLockLwMutex(&panel_lock,1,0)>=0){
+        if(local_line_len&&(hybrid.hook_due||__atomic_load_n(&hook_request,__ATOMIC_ACQUIRE))){
+            unsigned remain=vth_skip_remaining(&local_skip,now);
+            if(__atomic_load_n(&hook_request,__ATOMIC_ACQUIRE)||!remain)remain=1000;
+            if(remain<timeout)timeout=remain;
+        }
+        sceKernelUnlockLwMutex(&panel_lock,1);
+    }
+    if(local_fragments.n&&now>=local_fragments.us){
+        uint64_t elapsed=now-local_fragments.us;
+        uint64_t remain=elapsed>=VTF_IDLE_US?1000:VTF_IDLE_US-elapsed;
+        if(remain<timeout)timeout=(SceUInt)remain;
+    }
+    if(sceKernelLockLwMutex(&touch_lock,1,0)>=0){
+        if(reflow_deadline>now&&!menu&&gesture<0&&reflow_deadline-now<timeout)timeout=(SceUInt)(reflow_deadline-now);
+        sceKernelUnlockLwMutex(&touch_lock,1);
+    }
+    if(running){
+        int rc=sceKernelWaitEventFlag(event,1,SCE_EVENT_WAITOR|SCE_EVENT_WAITCLEAR_PAT,0,&timeout);
+        /* An unexpected event error must not turn into a busy loop. */
+        if(rc<0&&(uint32_t)rc!=(uint32_t)SCE_KERNEL_ERROR_WAIT_TIMEOUT)sceKernelDelayThread(30000);
+    }
+}
+#endif
 static int local_thread(SceSize args,void *argp){
     (void)args;(void)argp;
     int ready=0,site=0,configured=0;
@@ -1086,6 +1142,11 @@ static int local_thread(SceSize args,void *argp){
     __atomic_store_n(&hook_available,1,__ATOMIC_RELEASE);
     sceKernelUnlockLwMutex(&panel_lock,1);
     while(running&&vtc_fits(free_user(),0)){
+#ifdef VTH_GENERIC_HOOKS
+        /* Snapshot before draining captures, so a concurrent arrival cannot
+         * be mistaken for part of the current fuzzy request. */
+        uint32_t query_epoch=__atomic_load_n(&native_epoch,__ATOMIC_ACQUIRE);
+#endif
         local_poll_line();VthTicket t={0};VtcPrefs p;
 #ifdef VTH_PERSIST
         unsigned query_fuzzy=0;
@@ -1106,13 +1167,25 @@ static int local_thread(SceSize args,void *argp){
             if(vth_call_active())local_db.worker.fuzzy=0;
 #endif
             VthBitmap b;VthRenderReport rr;
-            VthStatus status=vth_local_query(&local_db,t,local_line,local_line_len,p,vth_font_read,0,local_staging,sizeof(local_staging),&b,&rr);
+            VthStatus status;
+#ifdef VTH_GENERIC_HOOKS
+            status=vth_local_query_cancel(&local_db,t,local_line,local_line_len,p,vth_font_read,0,local_staging,sizeof(local_staging),&b,&rr,local_query_cancel,&query_epoch);
+#else
+            status=vth_local_query(&local_db,t,local_line,local_line_len,p,vth_font_read,0,local_staging,sizeof(local_staging),&b,&rr);
+#endif
             /* Drop a result if a newer captured line arrived while querying. */
             local_poll_line();
             if(sceKernelLockLwMutex(&panel_lock,1,0)>=0){
                 if(running&&status==VTH_OK&&vth_publish(&hybrid,t,b,local_staging,panel,sizeof(panel))){
                     local_text_len=local_db.reply.length;memcpy(local_text,local_db.reply.text,local_text_len);local_shown_id=t.id;
                     panel_metadata(b);hook_diagnose(HD_NONE,0);__atomic_store_n(&hook_notice,1,__ATOMIC_RELEASE);
+                }else if(running&&status==VTH_CANCELLED){
+                    /* A raw event may decode to a duplicate. If the old
+                     * ticket is still current after polling, retry it. */
+                    if(vth_cancel(&hybrid,t)&&local_line_len){
+                        if(hybrid.mode==VTH_AUTO)hybrid.hook_due=1;
+                        else if(hybrid.mode==VTH_MANUAL)__atomic_store_n(&hook_request,1,__ATOMIC_RELEASE);
+                    }
                 }else if(running&&status!=VTH_OK&&vth_finish_error(&hybrid,t,status)){
                     if(status!=VTH_MISSING)hook_diagnose(HD_QUERY,local_db.reply.status);
                     else hook_diagnose(HD_NONE,0);
@@ -1121,7 +1194,12 @@ static int local_thread(SceSize args,void *argp){
                 sceKernelUnlockLwMutex(&panel_lock,1);
             }
         }
-        local_reflow();sceKernelDelayThread(30000);
+        local_reflow();
+#ifdef VTH_GENERIC_HOOKS
+        local_wait();
+#else
+        sceKernelDelayThread(30000);
+#endif
     }
     if(running)hook_diagnose(HD_MEMORY,free_user());
 done:
@@ -1267,6 +1345,9 @@ static int thread_main(SceSize args,void *argp) {
         }else if(running)
 #endif
         {
+#ifdef VTH_GENERIC_HOOKS
+        __atomic_store_n(&hook_wake_event,sceKernelCreateEventFlag("vtHookWake",0,0,0),__ATOMIC_RELEASE);
+#endif
         hook_worker=sceKernelCreateThread("vtHook",local_thread,0x10000100,64*1024,0,0,0);
         if(hook_worker>=0&&sceKernelStartThread(hook_worker,0,0)<0){sceKernelDeleteThread(hook_worker);hook_worker=-1;}
         if(hook_worker>=0)hook_started=1;
@@ -1376,6 +1457,9 @@ failed:
 }
 int module_stop(SceSize argc,const void *args) {
     (void)argc;(void)args;running=0;
+#if defined(VTH_OFFLINE_TRIAL) && defined(VTH_GENERIC_HOOKS)
+    hook_wake();
+#endif
     if(worker>=0){unsigned timeout=6000000;if(sceKernelWaitThreadEnd(worker,0,&timeout)<0)return SCE_KERNEL_STOP_FAIL;sceKernelDeleteThread(worker);worker=-1;}
 #ifdef VTH_OFFLINE_TRIAL
     if(hook_worker>=0){unsigned timeout=6000000;if(sceKernelWaitThreadEnd(hook_worker,0,&timeout)<0)return SCE_KERNEL_STOP_FAIL;sceKernelDeleteThread(hook_worker);hook_worker=-1;}
@@ -1384,6 +1468,10 @@ int module_stop(SceSize argc,const void *args) {
     /* Do not terminate a game-owned network session. If we own it, release only
        at explicit unload; normal game exit reclaims the process's memory. */
     release_ui();
+#if defined(VTH_OFFLINE_TRIAL) && defined(VTH_GENERIC_HOOKS)
+    SceUID event=__atomic_exchange_n(&hook_wake_event,-1,__ATOMIC_ACQ_REL);
+    if(event>=0)sceKernelDeleteEventFlag(event);
+#endif
     if(locks_ready){locks_ready=0;sceKernelDeleteLwMutex(&panel_lock);sceKernelDeleteLwMutex(&touch_lock);}
     if(owned_net){if(sceNetTerm()<0)return SCE_KERNEL_STOP_FAIL;owned_net=0;if(net_pool>=0)sceKernelFreeMemBlock(net_pool);net_pool=-1;}
     return SCE_KERNEL_STOP_SUCCESS;

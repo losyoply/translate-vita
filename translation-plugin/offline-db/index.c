@@ -14,8 +14,8 @@
 /* The release uses embedded SQLite. Bound legacy scans even when there is
  * no length index; older platform SQLite retains the explicit row cap. */
 #define VTO_FUZZY_VM_GUARD 1
-typedef struct {unsigned remaining;int exceeded;} VtoFuzzyGuard;
-static int fuzzy_vm_guard(void *ctx){VtoFuzzyGuard *g=ctx;if(g->remaining)g->remaining--;if(!g->remaining)g->exceeded=1;return g->exceeded;}
+typedef struct {unsigned remaining;int exceeded,cancelled;VtoCancel cancel;void *ctx;} VtoFuzzyGuard;
+static int fuzzy_vm_guard(void *ctx){VtoFuzzyGuard *g=ctx;if(g->cancel&&g->cancel(g->ctx)){g->cancelled=1;return 1;}if(g->remaining)g->remaining--;if(!g->remaining)g->exceeded=1;return g->exceeded;}
 #endif
 #ifdef VTO_VITA
 #include <psp2/io/fcntl.h>
@@ -241,12 +241,13 @@ int vto_has_prefix(VtoIndex *x,const char *k,size_t n){
     size_t cn=vto_compact_layout(variant,vn);
     return cn&&cn<vn?prefix_variant(x,variant,cn):VTO_MISS;
 }
-int vto_lookup_match(VtoIndex *x,const char *k,size_t kn,char *out,size_t cap,size_t *n,int fuzzy){
+int vto_lookup_match_cancel(VtoIndex *x,const char *k,size_t kn,char *out,size_t cap,size_t *n,int fuzzy,VtoCancel cancel,void *ctx){
     int r=vto_lookup_layout(x,k,kn,out,cap,n,0,0);
     if(r!=VTO_MISS||!fuzzy||!x->fuzzy_lookup)return r;
     char norm[VTO_KEY_MAX+1];size_t nn=vto_normalize(k,kn,norm);if(!nn)return VTO_MISS;
     if(!vto_fuzzy_setting_valid((unsigned)fuzzy))return VTO_INVALID;
     unsigned threshold=vto_fuzzy_threshold((unsigned)fuzzy);if(threshold>=100)return VTO_MISS;
+    if(cancel&&cancel(ctx))return VTO_CANCELLED;
     uint32_t query[VTO_KEY_MAX],candidate[VTO_KEY_MAX];unsigned qn=vto_codepoints(norm,nn,query);if(qn<3)return VTO_MISS;
     uint16_t freq[VTO_FREQ_BUCKETS];vto_freq_init(freq,query,qn);
     VtoWordPattern word;vto_word_init(&word,query,qn);
@@ -256,13 +257,14 @@ int vto_lookup_match(VtoIndex *x,const char *k,size_t kn,char *out,size_t cap,si
     sqlite3_stmt *s=x->fuzzy_lookup;unsigned count=0,best_d=0,best_den=0;int rc=SQLITE_DONE;r=VTO_MISS;
     uint32_t budget=12000000u,decode_budget=4000000u;
 #ifdef VTO_FUZZY_VM_GUARD
-    VtoFuzzyGuard guard={1500,0};sqlite3_progress_handler(x->db,1024,fuzzy_vm_guard,&guard);
+    VtoFuzzyGuard guard={1500,0,0,cancel,ctx};sqlite3_progress_handler(x->db,1024,fuzzy_vm_guard,&guard);
     int bounded_length=1;
 #else
     int bounded_length=x->fuzzy_indexed;
 #endif
     if(bounded_length&&(sqlite3_bind_int(s,1,(int)low)!=SQLITE_OK||sqlite3_bind_int(s,2,(int)high)!=SQLITE_OK)){r=VTO_ERROR;goto done;}
     while((rc=sqlite3_step(s))==SQLITE_ROW){
+        if(cancel&&cancel(ctx)){r=VTO_CANCELLED;goto done;}
         if(++count>50000){r=VTO_LIMIT;break;}
         const char *key=(const char*)sqlite3_column_text(s,0);int len=sqlite3_column_bytes(s,0);
         if(!key||len<=0||(unsigned)len>VTO_KEY_MAX){r=VTO_ERROR;break;}
@@ -287,12 +289,16 @@ int vto_lookup_match(VtoIndex *x,const char *k,size_t kn,char *out,size_t cap,si
     }
     if(rc!=SQLITE_DONE&&rc!=SQLITE_ROW)r=VTO_ERROR;
 done:
+    {int cancelled=r==VTO_CANCELLED||(cancel&&cancel(ctx));
 #ifdef VTO_FUZZY_VM_GUARD
     sqlite3_progress_handler(x->db,0,0,0);
+    cancelled=cancelled||guard.cancelled;
 #endif
     if(!reset(s))r=VTO_ERROR;
 #ifdef VTO_FUZZY_VM_GUARD
     if(guard.exceeded)r=VTO_LIMIT;
 #endif
+    if(cancelled)r=VTO_CANCELLED;}
     if(r!=VTO_EXACT){out[0]=0;*n=0;}return r;
 }
+int vto_lookup_match(VtoIndex *x,const char *k,size_t kn,char *out,size_t cap,size_t *n,int fuzzy){return vto_lookup_match_cancel(x,k,kn,out,cap,n,fuzzy,0,0);}
