@@ -4,6 +4,7 @@
 #include "hybrid_hook.h"
 #include "hook_site_core.h"
 #include "haruka_color.h"
+#include "fragment_queue.h"
 #include "hook_profile.h"
 #include "hook_stream.h"
 #include "hybrid_call_select.h"
@@ -33,6 +34,8 @@ static VjoHookProfile profile;
 static uint8_t scratch[VJO_STREAM_RAW],sfo[8192],sc3[VJO_SC3_MAX_BYTES];
 static unsigned nsites,custom,sc3_count;static uint32_t live,callbacks,scratch_lock,seen;
 static int opened;
+static unsigned fragment_mode;
+static VtfQueue fragment_queue;
 /* CALL observation adapted from pinned Rubi game_ocr/hooks.c
  * (EUPL-1.2 upstream; see third-party notices). */
 #define CALL_SLOTS VT_CALL_SLOTS
@@ -208,9 +211,12 @@ uintptr_t vjo_hooks_observe(unsigned slot,uint32_t *frame){
                 unsigned got=read_game(0,frame[4],scratch,sizeof(scratch),VJO_HOOK_READ_SPAN);
                 n=got<=sizeof(scratch)?vthc_parse(scratch,got):0;
             }
-            if(n)vjo_stream_offer(&slots[slot],&clock,scratch,n,enc);
+            if(fragment_mode&&s->haruka_color){
+                if(n)vtf_offer(&fragment_queue,sceKernelGetSystemTimeWide(),scratch,n,enc);
+                else vtf_gap(&fragment_queue);
+            }else if(n)vjo_stream_offer(&slots[slot],&clock,scratch,n,enc);
             __atomic_store_n(&scratch_lock,0,__ATOMIC_RELEASE);
-        }
+        }else if(fragment_mode&&s->haruka_color)vtf_gap(&fragment_queue);
     }
     __atomic_sub_fetch(&callbacks,1,__ATOMIC_RELEASE);return cont;
 }
@@ -312,7 +318,19 @@ int vth_site_open(const char *title){
         }
         opened=0;vjo_hook_profile_clear();return diag_code(appv,stage);
     }
+    fragment_mode=nsites==1&&sites[0].haruka_color;
+    if(fragment_mode)memset(&fragment_queue,0,sizeof(fragment_queue));
     __atomic_store_n(&live,1,__ATOMIC_RELEASE);return VTH_SITE_ACTIVE;
+}
+int vth_fragment_active(void){return __atomic_load_n(&live,__ATOMIC_ACQUIRE)&&fragment_mode;}
+int vth_fragment_poll(char *out,size_t cap,size_t *len,uint64_t *us){
+    if(!out||cap<VTH_CAPTURE_CAP||!len||!us||!vth_fragment_active())return 0;
+    VtfEvent e;int rc=vtf_take(&fragment_queue,&e);if(rc!=1)return rc;
+    const Site *s=&sites[0];
+    size_t n=vjo_luna_text(s->luna,e.raw,e.n,e.enc,out,cap);
+    n=n?vjo_hook_clean(out,n):0;
+    if(!n)return -1;
+    *len=n;*us=e.us;return 1;
 }
 size_t vth_site_poll(char *out,size_t cap){
     if(!out||cap<VTH_CAPTURE_CAP||!__atomic_load_n(&live,__ATOMIC_ACQUIRE))return 0;
@@ -335,5 +353,5 @@ int vth_site_close(void){
     }
     for(unsigned i=0;i<nsites;i++)if(sites[i].uid>=0){if(taiHookRelease(sites[i].uid,sites[i].ref)<0)return VTH_SITE_BUSY;sites[i].uid=-1;}
     sceKernelDelayThread(2000);if(__atomic_load_n(&callbacks,__ATOMIC_ACQUIRE))return VTH_SITE_BUSY;
-    __atomic_store_n(&call_mode,0,__ATOMIC_RELEASE);nsites=0;opened=0;vjo_hook_profile_clear();return VTH_SITE_OFF;
+    __atomic_store_n(&call_mode,0,__ATOMIC_RELEASE);fragment_mode=0;nsites=0;opened=0;vjo_hook_profile_clear();return VTH_SITE_OFF;
 }

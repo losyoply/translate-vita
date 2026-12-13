@@ -14,6 +14,8 @@ common=("$HERE/hybrid_text.c" "$HERE/hybrid_font.c" "$DB/utf8.c")
 "$OUT/test_hybrid_text"
 "${CC:-cc}" "${flags[@]}" "${common[@]}" "$HERE/hybrid_local.c" "$HERE/hybrid_state.c" "$DB/index.c" "$DB/import.c" "$DB/service.c" "$DB/service_worker.c" "$HERE/test_hybrid_local.c" -lsqlite3 -o "$OUT/test_hybrid_local"
 "$OUT/test_hybrid_local"
+"${CC:-cc}" "${flags[@]}" "$DB/index.c" "$DB/utf8.c" "$HERE/test_fragment_assembly.c" -lsqlite3 -o "$OUT/test_fragment_assembly"
+"$OUT/test_fragment_assembly"
 python3 "$HERE/../../scripts/make_stride_glyph_map.py" --out "$OUT/stride_glyph_map.h"
 "${CC:-cc}" "${flags[@]}" "${common[@]}" "$HERE/hybrid_local.c" "$HERE/hybrid_state.c" "$DB/index.c" "$DB/import.c" "$DB/service.c" "$DB/service_worker.c" "$HERE/test_stride_record.c" -lsqlite3 -o "$OUT/test_stride_record"
 "$OUT/test_stride_record"

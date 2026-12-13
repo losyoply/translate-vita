@@ -16,6 +16,10 @@ int vth_site_open(const char *title);
 typedef size_t (*VthCallMatch)(void *,char *,size_t);
 int vth_call_active(void);
 size_t vth_call_poll(char *,size_t,VthCallMatch,void *);
+/* Ordered fragment capture, enabled only for a verified built-in site.
+ * poll: -1 discontinuity, 0 no event, 1 decoded fragment. */
+int vth_fragment_active(void);
+int vth_fragment_poll(char *,size_t,size_t *,uint64_t *);
 #endif
 size_t vth_site_poll(char *out,size_t cap);
 /* Disable observation first. Failed close retains residency and must be

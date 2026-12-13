@@ -34,6 +34,8 @@
 #include "hybrid_skip.h"
 #ifdef VTH_GENERIC_HOOKS
 #include "../offline-db/broker_core.h"
+#include "fragment_assembly.h"
+#include "fragment_queue.h"
 #ifdef VTH_POLICY
 #include "../offline-db/broker_client.h"
 #ifdef VTH_PERSIST
@@ -138,6 +140,9 @@ static char local_text[VTO_SERVICE_TEXT];
 static size_t local_line_len,local_text_len;
 static uint32_t local_line_id,local_shown_id;
 static VthSkipGate local_skip;
+#ifdef VTH_GENERIC_HOOKS
+static VtfAssembly local_fragments;
+#endif
 #endif
 static int32_t stage_rc;
 static uint32_t last_job;
@@ -971,28 +976,24 @@ static int poll_result(uint32_t job,VthTicket ticket,VthReflow reflow){
  * staging bitmap. No network or shared renderer operations under I/O locks. */
 #ifdef VTH_GENERIC_HOOKS
 static size_t local_call_match(void *ctx,char *key,size_t n){return vth_local_call_match(ctx,key,n);}
-#endif
-static void local_poll_line(void){
-    size_t n;
-#ifdef VTH_GENERIC_HOOKS
-    if(vth_call_active())n=vth_call_poll(local_latest,sizeof(local_latest),local_call_match,&local_db);
-    else
-#endif
-    n=vth_site_poll(local_latest,sizeof(local_latest));
-#ifdef VTH_GENERIC_HOOKS
-    if(n==VTH_CALL_REJECT){
-        /* A new undecodable fixed record must not re-query or publish
-         * the previous line. Retain any already displayed subtitle. */
-        if(sceKernelLockLwMutex(&panel_lock,1,0)>=0){
-            local_line_len=0;
-            if(local_line_id!=UINT32_MAX)vth_dialogue(&hybrid,++local_line_id);
-            hybrid.hook_due=0;
-            __atomic_store_n(&hook_has_line,0,__ATOMIC_RELEASE);
-            sceKernelUnlockLwMutex(&panel_lock,1);
-        }
-        return;
+static int local_fragment_exact(void *ctx,const char *key,size_t n){
+    VtoGameLookup *g=ctx;size_t matched=0;
+    return vto_lookup_layout(&g->worker.db,key,n,g->worker.out,sizeof(g->worker.out),&matched,0,0);
+}
+static int local_fragment_prefix(void *ctx,const char *key,size_t n){
+    VtoGameLookup *g=ctx;return vto_has_prefix(&g->worker.db,key,n);
+}
+static void local_fragment_invalidate(void){
+    if(sceKernelLockLwMutex(&panel_lock,1,0)>=0){
+        local_line_len=0;
+        if(local_line_id!=UINT32_MAX)vth_dialogue(&hybrid,++local_line_id);
+        hybrid.hook_due=0;
+        __atomic_store_n(&hook_has_line,0,__ATOMIC_RELEASE);
+        sceKernelUnlockLwMutex(&panel_lock,1);
     }
+}
 #endif
+static void local_accept_line(size_t n){
     if(!n||n>VTO_SERVICE_KEY||!vto_utf8(local_latest,n))return;
     if(n==local_line_len&&!memcmp(local_line,local_latest,n))return;
     if(sceKernelLockLwMutex(&panel_lock,1,0)<0)return;
@@ -1003,6 +1004,36 @@ static void local_poll_line(void){
         vth_skip_changed(&local_skip,(uint64_t)sceKernelGetSystemTimeWide());
     }
     sceKernelUnlockLwMutex(&panel_lock,1);
+}
+static void local_poll_line(void){
+    size_t n;
+#ifdef VTH_GENERIC_HOOKS
+    if(vth_fragment_active()){
+        /* Consume ordered events before scheduling the existing query. The
+         * latest valid complete line still wins while skipping pages. */
+        for(unsigned i=0;i<VTF_QUEUE;i++){
+            uint64_t us=0;n=0;
+            int rc=vth_fragment_poll(local_latest,sizeof(local_latest),&n,&us);
+            if(!rc)break;
+            if(rc<0){vtf_clear(&local_fragments);local_fragment_invalidate();continue;}
+            int action=vtf_assemble(&local_fragments,local_latest,&n,us,local_fragment_exact,local_fragment_prefix,&local_db);
+            if(action==VTF_HOLD)local_fragment_invalidate();
+            else if(action==VTF_READY)local_accept_line(n);
+        }
+        if(vtf_expired(&local_fragments,sceKernelGetSystemTimeWide())){
+            vtf_clear(&local_fragments);local_fragment_invalidate();
+            __atomic_store_n(&hook_notice,2u,__ATOMIC_RELEASE);
+        }
+        return;
+    }
+    if(vth_call_active())n=vth_call_poll(local_latest,sizeof(local_latest),local_call_match,&local_db);
+    else
+#endif
+    n=vth_site_poll(local_latest,sizeof(local_latest));
+#ifdef VTH_GENERIC_HOOKS
+    if(n==VTH_CALL_REJECT){local_fragment_invalidate();return;}
+#endif
+    local_accept_line(n);
 }
 static int local_snapshot(VtcPrefs *p){
     if(sceKernelLockLwMutex(&touch_lock,1,0)<0)return 0;

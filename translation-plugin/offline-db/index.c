@@ -53,6 +53,8 @@ void vto_close(VtoIndex *x){
     if(x->norm_conflict)sqlite3_finalize(x->norm_conflict);
     if(x->norm_lookup)sqlite3_finalize(x->norm_lookup);
     if(x->fuzzy_lookup)sqlite3_finalize(x->fuzzy_lookup);
+    if(x->prefix_lookup)sqlite3_finalize(x->prefix_lookup);
+    if(x->norm_prefix_lookup)sqlite3_finalize(x->norm_prefix_lookup);
     if(x->db){if(x->writing)exec(x->db,"ROLLBACK");sqlite3_close(x->db);}
     memset(x,0,sizeof(*x));
 }
@@ -206,6 +208,38 @@ int vto_lookup_layout(VtoIndex *x,const char *k,size_t kn,char *out,size_t cap,s
         *resolved_n=fn;
     }
     return r;
+}
+/* The lexicographic successor is sufficient: all longer keys with this
+ * prefix are contiguous immediately after it. No LIKE wildcard or scan. */
+static int prefix_stmt(VtoIndex *x,sqlite3_stmt **s,const char *sql,const char *k,size_t kn){
+    if(!*s&&!prep(x->db,s,sql))return VTO_ERROR;
+    int r=VTO_ERROR;
+    if(bindstr(*s,1,k,kn)){
+        int rc=sqlite3_step(*s);
+        if(rc==SQLITE_DONE)r=VTO_MISS;
+        else if(rc==SQLITE_ROW&&sqlite3_column_type(*s,0)==SQLITE_TEXT){
+            const char *p=(const char*)sqlite3_column_text(*s,0);int n=sqlite3_column_bytes(*s,0);
+            if(p&&n>0&&(unsigned)n<=VTO_KEY_MAX&&vto_utf8(p,(size_t)n))
+                r=(size_t)n>kn&&!memcmp(p,k,kn)?VTO_EXACT:VTO_MISS;
+        }
+    }
+    if(!reset(*s))r=VTO_ERROR;
+    return r;
+}
+static int prefix_variant(VtoIndex *x,const char *k,size_t n){
+    int r=prefix_stmt(x,&x->prefix_lookup,"SELECT src FROM vto_lines WHERE src>?1 COLLATE BINARY ORDER BY src COLLATE BINARY LIMIT 1",k,n);
+    if(r!=VTO_MISS||!x->norm_lookup)return r;
+    char norm[VTO_KEY_MAX+1];size_t nn=vto_normalize(k,n,norm);if(!nn)return VTO_MISS;
+    return prefix_stmt(x,&x->norm_prefix_lookup,"SELECT src FROM vto_normalized WHERE src>?1 COLLATE BINARY ORDER BY src COLLATE BINARY LIMIT 1",norm,nn);
+}
+int vto_has_prefix(VtoIndex *x,const char *k,size_t n){
+    if(!x||!x->db||x->writing||!k||!n||n>VTO_KEY_MAX||!vto_utf8(k,n))return VTO_INVALID;
+    int r=prefix_variant(x,k,n);if(r!=VTO_MISS)return r;
+    char variant[VTO_KEY_MAX+1];memcpy(variant,k,n);variant[n]=0;
+    size_t vn=vto_unwrap(variant,n);
+    if(vn&&vn<n){r=prefix_variant(x,variant,vn);if(r!=VTO_MISS)return r;}
+    size_t cn=vto_compact_layout(variant,vn);
+    return cn&&cn<vn?prefix_variant(x,variant,cn):VTO_MISS;
 }
 int vto_lookup_match(VtoIndex *x,const char *k,size_t kn,char *out,size_t cap,size_t *n,int fuzzy){
     int r=vto_lookup_layout(x,k,kn,out,cap,n,0,0);

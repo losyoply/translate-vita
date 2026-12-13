@@ -12,7 +12,7 @@ typedef enum { VTO_ERROR=-1,VTO_INVALID=-2,VTO_EXISTS=-3,VTO_LIMIT=-4,VTO_CANCEL
                VTO_MISS=0,VTO_EXACT=1,VTO_AMBIGUOUS=2 } VtoResult;
 typedef int (*VtoProgress)(void *,uint32_t);
 typedef void (*VtoTotal)(void *,uint32_t);
-typedef struct {sqlite3 *db;sqlite3_stmt *lookup,*insert,*conflict,*norm_insert,*norm_conflict,*norm_lookup,*fuzzy_lookup;unsigned writing,fuzzy_indexed;uint32_t rows;VtoProgress progress;void *progress_ctx;VtoTotal total;} VtoIndex;
+typedef struct {sqlite3 *db;sqlite3_stmt *lookup,*insert,*conflict,*norm_insert,*norm_conflict,*norm_lookup,*fuzzy_lookup,*prefix_lookup,*norm_prefix_lookup;unsigned writing,fuzzy_indexed;uint32_t rows;VtoProgress progress;void *progress_ctx;VtoTotal total;} VtoIndex;
 /* Create a NEW staging file exclusively. Commit is required before use;
  * the caller must publish the file only on success, and keep the source. */
 int vto_create(VtoIndex *,const char *path,const char *title);
@@ -27,6 +27,9 @@ int vto_lookup(VtoIndex *,const char *key,size_t kn,char *out,size_t cap,size_t 
 /* Exact/normalized then bounded layout variants. Optional resolved buffer
  * must have kn+1 bytes; receives the successful key only on VTO_EXACT. */
 int vto_lookup_layout(VtoIndex *,const char *,size_t,char *,size_t,size_t *,char *,size_t *);
+/* Strict prefix existence only: VTO_EXACT means a longer key exists, not
+ * that its translation may be shown. Uses the existing BINARY primary key. */
+int vto_has_prefix(VtoIndex *,const char *,size_t);
 /* Exact first, then normalization, optional bounded normalized Levenshtein.
  * fuzzy=0 off, 1 legacy default, or percentage 50..100. Old normalized
  * indexes need no rebuild; a new length index accelerates candidate reads. */
