@@ -3,6 +3,8 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 OUT="${HYBRID_TEST_OUT:-$HERE/../../build/integration-i1}"
 mkdir -p "$OUT"
+"${CC:-cc}" -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -pthread "$HERE/test_render_ui_publish.c" -o "$OUT/test_render_ui_publish"
+"$OUT/test_render_ui_publish"
 for test in test_hybrid_state test_hybrid_parallel test_hybrid_skip; do
   "${CC:-cc}" -std=c11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -pthread "$HERE/hybrid_state.c" "$HERE/$test.c" -o "$OUT/$test"
   "$OUT/$test"

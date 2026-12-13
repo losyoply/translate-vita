@@ -27,6 +27,7 @@
 #include "prefs.h"
 #include "render_guard.h"
 #include "render_ui_snapshot.h"
+#include "render_ui_publish.h"
 #include "menu_cache.h"
 #include "hybrid_state.h"
 #include "ui_labels.h"
@@ -186,6 +187,7 @@ static uint64_t reflow_deadline;
 static unsigned render_busy;
 static VtcFrameGate frame_gate;
 static VtcUiSnapshot render_ui_cache;
+static VtcUiPublication render_ui_publication;
 static uint32_t render_ui_epoch;
 /* Owned RAM only, allocated by worker before the display hook is installed.
  * A single serialized renderer owns the cache; no asynchronous writers. */
@@ -214,6 +216,28 @@ static int gesture=-1,gesture_x,gesture_y,gesture_last_x,gesture_last_y,dragging
 static unsigned gesture_kind;
 static uint64_t gesture_start;
 static VtcLayout gesture_origin;
+
+/* Called with touch_lock held, or before installing the display/touch hooks.
+ * Readers see only a fully committed geometry/interaction snapshot. The
+ * mutable touch state and panel pixels are never accessed through the slots. */
+static void render_ui_publish(void){
+    VtcUiSnapshot s={.layout=layout,.draft=draft,.prefs=prefs,
+        .selecting=selecting,.dragging=dragging,.menu=menu,.region=use_region,
+        .adjusting=gesture>=0&&(gesture_kind==6||gesture_kind==7),.gesture_active=gesture>=0,
+        .epoch=__atomic_load_n(&render_ui_epoch,__ATOMIC_ACQUIRE),.valid=1};
+    if(!layout_valid(s.layout)||!prefs_valid(s.prefs))s.valid=0;
+    /* Producer owns the current index; the published slot is immutable
+       until the next publish. Avoid publication on unchanged touch polls. */
+    unsigned current=__atomic_load_n(&render_ui_publication.state,__ATOMIC_ACQUIRE)&3u;
+    const VtcUiSnapshot *old=&render_ui_publication.slot[current];
+    if(old->valid&&old->epoch==s.epoch&&
+       !memcmp(&old->layout,&s.layout,sizeof(s.layout))&&
+       !memcmp(&old->draft,&s.draft,sizeof(s.draft))&&
+       !memcmp(&old->prefs,&s.prefs,sizeof(s.prefs))&&
+       old->selecting==s.selecting&&old->dragging==s.dragging&&old->menu==s.menu&&
+       old->region==s.region&&old->adjusting==s.adjusting&&old->gesture_active==s.gesture_active)return;
+    vt_ui_publish(&render_ui_publication,&s);
+}
 
 static int subtitle_visible(void){return __atomic_load_n(&panel_visible_cache,__ATOMIC_ACQUIRE)!=0;}
 /* All callers hold panel_lock. Touch hit tests use a snapshot without
@@ -408,6 +432,7 @@ static void filter_touch(SceUInt32 port,SceTouchData *data,int n,SceUInt32 capac
         }
         d->reportNum=out;
     }
+    render_ui_publish();
     sceKernelUnlockLwMutex(&touch_lock,1);
 }
 static int touch_peek(SceUInt32 port,SceTouchData *d,SceUInt32 n){
@@ -554,17 +579,8 @@ static void draw_menu_cached(const SceDisplayFrameBuf *f,const SceDisplayFrameBu
     for(unsigned y=0;y<h;y++)sceClibMemcpy(dst+(VTMC_Y+y)*f->pitch+VTMC_X,src+y*VTMC_W,VTMC_W*4u);
 }
 static int render_ui_get(uint64_t now,VtcUiSnapshot *out){
-    if(sceKernelTryLockLwMutex(&touch_lock,1)>=0){
-        VtcUiSnapshot s={.layout=layout,.draft=draft,.prefs=prefs,
-            .selecting=selecting,.dragging=dragging,.menu=menu,.region=use_region,
-            .adjusting=gesture>=0&&(gesture_kind==6||gesture_kind==7),.gesture_active=gesture>=0,
-            .epoch=__atomic_load_n(&render_ui_epoch,__ATOMIC_ACQUIRE),.stamp=now,.valid=1};
-        sceKernelUnlockLwMutex(&touch_lock,1);render_ui_cache=s;*out=s;return 1;
-    }
-    if(vt_ui_snapshot_reusable(&render_ui_cache,__atomic_load_n(&render_ui_epoch,__ATOMIC_ACQUIRE),now)){
-        *out=render_ui_cache;return 2;
-    }
-    return 0;
+    (void)now;
+    return vt_ui_read(&render_ui_publication,out)?1:0;
 }
 static int display_submit(const SceDisplayFrameBuf *f,SceDisplaySetBufSync sync){
     /* Serialize our own drawing only. Never block another game submit on us.
@@ -879,6 +895,7 @@ static int sync_local_prefs(int save){
     if(save)settings_saved=revision;
     else if(!settings_revision&&gesture<0&&!selecting){render_ui_change();layout=(VtcLayout){a[0],a[1],a[2],a[3],a[4],a[5]};prefs=(VtcPrefs){a[6],a[7],a[8],a[9],a[10],a[11]&255u,a[12],a[13],a[14]};use_region=a[15];if(!startup_policy_rc){startup_fuzzy=vtp_effective_fuzzy(a,policy_generation,startup_fuzzy);if(a[17]==policy_generation&&startup_mode!=VTH_OFF&&a[16]!=VTH_OFF)startup_mode=a[16];}}
     __atomic_store_n(&prefs_status,1u,__ATOMIC_RELEASE);
+    render_ui_publish();
     sceKernelUnlockLwMutex(&touch_lock,1);return 0;
 }
 #else
@@ -909,6 +926,7 @@ static int sync_layout(int save){
     if(save){settings_saved=revision;}
     else if(revision==settings_revision && !settings_revision && gesture<0 && !selecting&&!menu){render_ui_change();layout=got;prefs=gp;use_region=layout_has_region(got);}
     else if(!settings_revision){sceKernelUnlockLwMutex(&touch_lock,1);return -1;}
+    render_ui_publish();
     sceKernelUnlockLwMutex(&touch_lock,1);
     return 0;
 }
@@ -1387,6 +1405,8 @@ static int thread_main(SceSize args,void *argp) {
     if(has_title){startup_policy_rc=vtb_client_policy_revision(&startup_mode,&startup_fuzzy,&policy_generation);sync_local_prefs(0);__atomic_store_n(&hook_mode,startup_mode,__ATOMIC_RELEASE);__atomic_store_n(&hook_fuzzy,vto_fuzzy_threshold(startup_fuzzy),__ATOMIC_RELEASE);}
 #endif
     menu_cache_init();
+    /* No UI hooks are installed yet, so this is the initial producer. */
+    render_ui_publish();
     int ui_rc=install_ui();report(ui_rc<0?43:44,ui_rc);
 #ifdef PSV_DESKTOP
     network_ready=prepare_network()==0;
