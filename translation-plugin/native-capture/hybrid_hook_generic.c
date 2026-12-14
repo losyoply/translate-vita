@@ -11,6 +11,7 @@
 #include "hybrid_call_select.h"
 #include "call_event_trial.h"
 #include "call_filter_match.h"
+#include "call_prefilter.h"
 #include "voice_frame.h"
 #include "stride_record.h"
 #include "stride_glyph_map.h"
@@ -110,7 +111,7 @@ static void call_hit(const void *ptr,size_t written,int mem,uint32_t caller,unsi
     }
     unsigned lim=written>VJO_STREAM_RAW?VJO_STREAM_RAW:(unsigned)written,n=0;
     while(n<lim&&p[n])n++;
-    if(n<4||(!mem&&n==lim)||!vjo_place_text_prefilter(p,n))return;
+    if(n<4||(!mem&&n==lim)||!vt_call_prefilter(&call_filters,p,n))return;
     if(vjo_place_pointer_array(p,n)||(mem&&n<lim&&vjo_place_pointer_array(p,lim)))return;
     if(call_events)ve_offer(&event_queue,caller-call_base,__atomic_load_n(&event_ms,__ATOMIC_RELAXED),p,n);
     else vjo_stream_offer_caller(call_slots,CALL_SLOTS,&call_clock,caller,p,n,encoding);
