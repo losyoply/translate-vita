@@ -25,3 +25,11 @@ release-output/
 *.pyc
 .DS_Store
 .env*
+
+# Private-by-default Markdown. Publish only explicitly approved public docs.
+*.[mM][dD]
+!/README.md
+!/COPYING-NOTICE.md
+!/docs/LICENSE-AUDIT.md
+!/third-party-notices/Unifont.md
+!/translation-plugin/local-ocr/NOTICE.md
