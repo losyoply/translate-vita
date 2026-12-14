@@ -19,9 +19,9 @@ int main(void){
     /* Synthetic flat JSON, UTF-8 BOM, mixed literal/escaped characters,
      * independent newline entry, exact and normalized collision. No real
      * game data. Verify import all the way to the actual subtitle bitmap. */
-    const char *json="\xef\xbb\xbf{\"こんにちは！\":\"繁體中文：\\u4f60好！\",\"改行\":\"第一行\\n第二行\",\"衝突\":\"甲\",\"衝突\":\"乙\"}";
+    const char *json="\xef\xbb\xbf{\"こんにちは！\":\"繁體中文：\\u4f60好！\",\"改行\":\"第一行\\n第二行\",\"衝突\":\"甲\",\"衝突\":\"乙\",\"…あ…。\":\"……啊。\",\"……\":\"……\",\"？\":\"？\"}";
     FILE *f=fopen(source,"wb");assert(f&&fwrite(json,1,strlen(json),f)==strlen(json)&&!fclose(f));
-    assert(vto_import_json(&idx,source)==VTO_EXACT&&idx.rows==4);assert(vto_finish(&idx)==VTO_EXACT);vto_close(&idx);
+    assert(vto_import_json(&idx,source)==VTO_EXACT&&idx.rows==7);assert(vto_finish(&idx)==VTO_EXACT);vto_close(&idx);
     char check[512]={0};f=fopen(source,"rb");assert(f&&fread(check,1,sizeof(check),f)==strlen(json)&&!fclose(f)&&!strcmp(check,json));assert(!unlink(source));
     /* Real SQLite fixture; emulate game_open's ready state after binding. */
     assert(vto_worker_bind(&g.worker,path,"PCSG01157",1)==VTO_EXACT);g.state=VTO_GAME_READY;
@@ -48,6 +48,11 @@ int main(void){
     assert(!vth_local_call_match(&g,"こんにちは",strlen("こんにちは")));
     assert(vth_local_call_match(&g,"衝突",strlen("衝突"))==VTH_CALL_REJECT);
     assert(!vth_local_call_match(&g,"選択肢",strlen("選択肢")));
+    char short_key[]="…あ…。",punct_key[]="……",question_key[]="?",missing_short[]="…え…。";
+    assert(vth_local_call_match(&g,short_key,strlen(short_key))==strlen(short_key));
+    assert(vth_local_call_match(&g,punct_key,strlen(punct_key))==strlen(punct_key));
+    assert(vth_local_call_match(&g,question_key,strlen(question_key)));
+    assert(!vth_local_call_match(&g,missing_short,strlen(missing_short))); /* fuzzy is enabled, still no hit */
     assert(!vth_local_call_match(&g,"\xff",1));
     assert(!vth_local_call_match(&g,0,0));
     assert(g.worker.fuzzy==50&&!memcmp(&before,&g.reply,sizeof(before))&&!memcmp(&req_before,&g.request,sizeof(req_before)));

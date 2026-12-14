@@ -58,6 +58,27 @@ int main(int argc,char **argv){
     }
     for(unsigned n=0;n<sizeof(cp);n++)(void)vt_call_prefilter(&ife,cp,n);
     VtCallFilters overflow=ife;overflow.overflow=1;assert(!vt_call_prefilter(&overflow,cp,sizeof(cp)));
+    /* Weak lane accepts short complete strings, not arbitrary binary. */
+    static const uint8_t short_cp[]={0x23,0x53,0x63,0x61,0x6c,0x65,0x5b,0x31,0x2e,0x30,0x5d,0x81,0x63,0x82,0xa0,0x81,0x63,0x81,0x42,0x23,0x6e};
+    assert(!vt_call_prefilter(&ife,short_cp,sizeof(short_cp)));
+    assert(vt_call_short_kind(&ife,short_cp,sizeof(short_cp))==VT_SHORT_DIALOGUE);
+    assert(vt_call_short_verified(&ife,short_cp,sizeof(short_cp))==VT_SHORT_DIALOGUE);
+    assert(!vt_call_short_kind(&none,short_cp,sizeof(short_cp)));
+    probe=(Fixture){"…あ…。",0,0,0};
+    assert(vt_call_filter_match(&ife,short_cp,sizeof(short_cp),VJO_HOOK_ENC_AUTO,filtered,sizeof(filtered),exact,&probe)==strlen(probe.a));
+    const char *shorts[]={"あ","え？","……","！？","?","――","#n","abc","#Scale[bad]…あ…","あい","\xe3\x81"};
+    unsigned kinds[]={VT_SHORT_WORD,VT_SHORT_WORD,VT_SHORT_PUNCT,VT_SHORT_PUNCT,VT_SHORT_PUNCT,VT_SHORT_PUNCT,0,0,0,0,0};
+    for(unsigned i=0;i<sizeof(kinds)/sizeof(kinds[0]);i++){
+        const uint8_t *s=(const uint8_t*)shorts[i];unsigned n=(unsigned)strlen(shorts[i]);
+        /* A truncated UTF-8 sequence can be a valid CP932 cell; strict
+         * UTF-8 parsing alone must reject it, AUTO follows its CP932 map. */
+        if(i+1u==sizeof(kinds)/sizeof(kinds[0])){assert(!vt_short_utf8(s,n));continue;}
+        assert(vt_call_short_verified(&ife,s,n)==kinds[i]);
+    }
+    static const uint8_t invalid_cp[]={0x81,0x63,0x88,0x40,0x81,0x63}; /* unmapped cell */
+    assert(!vt_call_short_verified(&ife,invalid_cp,sizeof(invalid_cp)));
+    assert(vt_call_punct_key("……！？",strlen("……！？"))&&!vt_call_punct_key("…あ…",strlen("…あ…")));
+    for(unsigned n=0;n<sizeof(short_cp);n++)(void)vt_call_short_verified(&ife,short_cp,n);
     assert(scr&&scr_n<=sizeof(p.raw));memcpy(p.raw,scr,scr_n);assert(vjo_hook_profile_parse(&p,"PCSG01282",scr_n));
     VtCallFilters f=vt_call_filters(&p);
     assert(f.count==2&&f.items[0].filter==VJO_RF_PCSG01282&&!none.count);

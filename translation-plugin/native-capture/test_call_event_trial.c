@@ -6,6 +6,9 @@ static VeConsensus c;
 static VeSingle single;
 int main(void){
     assert(ve_verified_build("PCSG00866",0x0102u,0x2f76aa3cu));
+    assert(ve_verified_build("PCSG00530",0x0100u,0x846f514cu));
+    assert(!ve_verified_build("PCSG00530",0x0101u,0x846f514cu));
+    assert(!ve_verified_build("PCSG00530",0x0100u,0));
     assert(!ve_verified_build("PCSG00866",0x0101u,0x2f76aa3cu));
     assert(!ve_verified_build("PCSG00866",0x0102u,0));
     assert(!ve_verified_build("PCSG01157",0x0102u,0x2f76aa3cu));
@@ -46,5 +49,22 @@ int main(void){
     ve_single_observe(&single,x,4000,a,strlen(a));ve_single_observe(&single,x,4400,b,strlen(b));ve_single_observe(&single,x,4800,third,strlen(third));
     ve_single_observe(&single,z,4800,a,strlen(a));assert(!ve_single_pick(&single,5100,out,sizeof(out))); /* conflict */
     assert(!ve_single_pick(&single,5600,out,sizeof(out))); /* expired */
+    memset(&q,0,sizeof(q));
+    assert(ve_offer(&q,x,6000,(const uint8_t*)a,strlen(a)));
+    for(unsigned i=0;i<VE_WEAK_MAX;i++)assert(ve_offer_ex(&q,0x3000u+i,6000,(const uint8_t*)"?",1,2,i+2));
+    assert(!ve_offer_ex(&q,x,6000,(const uint8_t*)"!",1,2,99)&&q.count==VE_WEAK_MAX+1u);
+    assert(ve_take(&q,&e)&&!e.weak&&e.caller==x);
+    assert(ve_take(&q,&e)&&e.weak==2&&e.seq==2&&q.weak_count==VE_WEAK_MAX-1u);
+    assert(ve_short_fresh(&e,e.caller,1,6010));assert(!ve_short_fresh(&e,e.caller,2,6010));
+    assert(!ve_short_fresh(&e,x,1,6010)&&!ve_short_fresh(&e,e.caller,1,6800));
+    memset(&single,0,sizeof(single));
+    const char *punct="……";
+    assert(!ve_single_observe_ex(&single,x,100,punct,strlen(punct),0));
+    ve_single_observe(&single,x,100,a,strlen(a));
+    assert(!ve_single_observe_ex(&single,x,500,punct,strlen(punct),0));
+    ve_single_observe(&single,x,500,b,strlen(b));ve_single_observe(&single,x,900,third,strlen(third));
+    assert(ve_single_pick(&single,1150,out,sizeof(out))==strlen(third));
+    assert(ve_single_observe_ex(&single,x,1300,punct,strlen(punct),0));
+    assert(ve_single_pick(&single,1550,out,sizeof(out))==strlen(punct)&&!strcmp(out,punct));
     puts("CALL event trial: preserve overwritten text, dedup, two distinct callers, stale/preload isolation, latest queue, contention PASS");
 }

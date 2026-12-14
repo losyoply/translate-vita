@@ -59,9 +59,10 @@ static uint32_t call_base,call_size;
 static unsigned call_mode;
 static VtCallLearning learning;
 static VjoStreamSnap call_pending[CALL_SLOTS];
-/* The event selector is validated on one build so far. Other CALL titles
- * keep the prior stream selector; native site hooks are unchanged. */
-static unsigned call_events;
+/* Only verified event builds change the ordinary selector. Other CALL
+ * titles reuse the bounded queue for short candidates of the learned caller. */
+static unsigned call_events,call_short_proof;
+static uint32_t short_caller;
 static VtCallFilters call_filters;
 static VeQueue event_queue;
 static VeConsensus event_consensus;
@@ -100,7 +101,7 @@ static void watch_step(void){
 static void call_hit(const void *ptr,size_t written,int mem,uint32_t caller,unsigned kind){
     const uint8_t *p=ptr;
     unsigned encoding=VJO_HOOK_ENC_AUTO;
-    if(!__atomic_load_n(&live,__ATOMIC_ACQUIRE)||!p||written<4||
+    if(!__atomic_load_n(&live,__ATOMIC_ACQUIRE)||!p||!written||
        (mem&&written>VJO_STREAM_RAW)||caller<call_base||caller-call_base>=call_size)return;
     if(watch_enabled)return; /* Do not retain historical candidates. */
     /* The voice tag contains an interior NUL. Slice only a complete record
@@ -111,9 +112,17 @@ static void call_hit(const void *ptr,size_t written,int mem,uint32_t caller,unsi
     }
     unsigned lim=written>VJO_STREAM_RAW?VJO_STREAM_RAW:(unsigned)written,n=0;
     while(n<lim&&p[n])n++;
-    if(n<4||(!mem&&n==lim)||!vt_call_prefilter(&call_filters,p,n))return;
+    if(!n||(!mem&&n==lim))return;
+    unsigned weak=voice_mode?0:vt_call_short_kind(&call_filters,p,n);
+    if(!weak&&(n<4||!vt_call_prefilter(&call_filters,p,n)))return;
+    uint32_t key=caller-call_base;
+    if(weak&&!call_events&&key!=__atomic_load_n(&short_caller,__ATOMIC_ACQUIRE))return;
     if(vjo_place_pointer_array(p,n)||(mem&&n<lim&&vjo_place_pointer_array(p,lim)))return;
-    if(call_events)ve_offer(&event_queue,caller-call_base,__atomic_load_n(&event_ms,__ATOMIC_RELAXED),p,n);
+    if(call_events||weak){
+        uint32_t seq=0;
+        if(!call_events){seq=__atomic_add_fetch(&call_clock.clock,1u,__ATOMIC_RELAXED);if(!seq)seq=__atomic_add_fetch(&call_clock.clock,1u,__ATOMIC_RELAXED);}
+        ve_offer_ex(&event_queue,key,__atomic_load_n(&event_ms,__ATOMIC_RELAXED),p,n,weak,seq);
+    }
     else vjo_stream_offer_caller(call_slots,CALL_SLOTS,&call_clock,caller,p,n,encoding);
 }
 #define C_ENTER() __atomic_add_fetch(&callbacks,1,__ATOMIC_ACQUIRE)
@@ -140,10 +149,9 @@ static const struct{uint32_t lib,nid;const void *fn;} call_imports[C_IMPORTS]={
 static unsigned call_open(const char *module,uint32_t base,uint32_t size){
     if(!VJO_IMPORT_READY(taiHookFunctionImportForUser))return 0;
     memset(call_slots,0,sizeof(call_slots));memset(&call_clock,0,sizeof(call_clock));memset(&learning,0,sizeof(learning));
-    if(call_events){
-        memset(&event_queue,0,sizeof(event_queue));memset(&event_consensus,0,sizeof(event_consensus));memset(&event_single,0,sizeof(event_single));
-        __atomic_store_n(&event_ms,(uint32_t)(sceKernelGetSystemTimeWide()/1000u),__ATOMIC_RELAXED);
-    }
+    memset(&event_queue,0,sizeof(event_queue));memset(&event_consensus,0,sizeof(event_consensus));memset(&event_single,0,sizeof(event_single));
+    __atomic_store_n(&short_caller,0u,__ATOMIC_RELEASE);
+    __atomic_store_n(&event_ms,(uint32_t)(sceKernelGetSystemTimeWide()/1000u),__ATOMIC_RELAXED);
     call_count=0;call_base=base;call_size=size;
     for(unsigned i=0;i<CALL_SLOTS;i++)call_slots[i].kind=2u;
     for(unsigned i=0;i<C_IMPORTS;i++){
@@ -162,15 +170,34 @@ static size_t call_event_poll(char *out,size_t cap,VthCallMatch match,void *ctx)
     __atomic_store_n(&event_ms,now,__ATOMIC_RELAXED);
     for(unsigned i=0;i<VE_QUEUE&&ve_take(&event_queue,&event_raw);i++){
         if((uint32_t)(now-event_raw.ms)>VE_MAX_AGE)continue;
+        if(event_raw.weak&&!vt_call_short_verified(&call_filters,event_raw.raw,event_raw.n))continue;
         size_t n=vt_call_filter_match(&call_filters,event_raw.raw,event_raw.n,VJO_HOOK_ENC_AUTO,event_key,sizeof(event_key),match,ctx);
         if(!n||n>=cap||n>=VE_TEXT)continue;
-        ve_single_observe(&event_single,event_raw.caller,event_raw.ms,event_key,(unsigned)n);
-        if(ve_consensus(&event_consensus,event_raw.caller,event_raw.ms,event_key,(unsigned)n)){
+        int punct=vt_call_punct_key(event_key,n);
+        /* Retain the physically tested meaningful short-line proof on DARK
+         * FATE. Other weak candidates need an already qualified source. */
+        int proof=!punct&&(!event_raw.weak||(call_short_proof&&event_raw.weak==VT_SHORT_DIALOGUE));
+        if(!ve_single_observe_ex(&event_single,event_raw.caller,event_raw.ms,event_key,(unsigned)n,proof))continue;
+        if(!event_raw.weak&&!punct&&ve_consensus(&event_consensus,event_raw.caller,event_raw.ms,event_key,(unsigned)n)){
             memcpy(out,event_key,n);out[n]=0;picked_n=n;
             ve_single_pair(&event_single,event_raw.ms);
         }
     }
     return picked_n?picked_n:ve_single_pick(&event_single,now,out,cap);
+}
+/* Non-event games: short candidates cannot discover or switch a caller.
+ * Share the stream serial clock, so a late short match never replaces a
+ * newer ordinary match. Process at most the eight admitted weak records. */
+static size_t call_short_poll(char *out,size_t cap,VthCallMatch match,void *ctx,uint32_t now){
+    size_t picked=0;
+    for(unsigned i=0;i<VE_WEAK_MAX&&ve_take(&event_queue,&event_raw);i++){
+        if(!ve_short_fresh(&event_raw,learning.selected,seen,now)||
+           !vt_call_short_verified(&call_filters,event_raw.raw,event_raw.n))continue;
+        size_t n=vt_call_filter_match(&call_filters,event_raw.raw,event_raw.n,VJO_HOOK_ENC_AUTO,event_key,sizeof(event_key),match,ctx);
+        if(!n||n>=cap)continue;
+        memcpy(out,event_key,n+1u);picked=n;seen=event_raw.seq;
+    }
+    return picked;
 }
 size_t vth_call_poll(char *out,size_t cap,VthCallMatch match,void *ctx){
     if(!out||cap<VTH_CAPTURE_CAP||!match||!vth_call_active()||
@@ -192,6 +219,8 @@ size_t vth_call_poll(char *out,size_t cap,VthCallMatch match,void *ctx){
         return strlen(out);
     }
     if(call_events)return call_event_poll(out,cap,match,ctx);
+    uint32_t now=(uint32_t)(sceKernelGetSystemTimeWide()/1000u);
+    __atomic_store_n(&event_ms,now,__ATOMIC_RELAXED);
     VtCallCandidate candidates[CALL_SLOTS]={0};
     for(unsigned i=0;i<CALL_SLOTS;i++){
         VjoStreamSnap *s=&call_pending[i];
@@ -201,11 +230,12 @@ size_t vth_call_poll(char *out,size_t cap,VthCallMatch match,void *ctx){
         if(!n)continue;
         uint32_t h=2166136261u;for(size_t j=0;j<n;j++)h=(h^(uint8_t)out[j])*16777619u;
         if(!h)h=1;
-        vt_call_prove(&learning.slot[i],h);
+        if(!vt_call_punct_key(out,n))vt_call_prove(&learning.slot[i],h);
+        else if(learning.selected!=s->key)continue;
         candidates[i]=(VtCallCandidate){s->key,s->seq,h,learning.slot[i].count>=VT_CALL_PROOF};
     }
     int picked=vt_call_pick(candidates,CALL_SLOTS,learning.selected,seen);
-    if(picked<0)return 0;
+    if(picked<0)return call_short_poll(out,cap,match,ctx,now);
     VjoStreamSnap *s=&call_pending[picked];
     /* Keep at most one caller, without freezing discovery of the others. */
     if(learning.selected!=s->key){
@@ -217,13 +247,15 @@ size_t vth_call_poll(char *out,size_t cap,VthCallMatch match,void *ctx){
                 for(unsigned i=0;i<CALL_SLOTS;i++)if(i!=(unsigned)picked)
                     __atomic_store_n(&call_slots[i].kept,0u,__ATOMIC_RELEASE);
                 learning.selected=s->key;
+                __atomic_store_n(&short_caller,s->key,__ATOMIC_RELEASE);
             }
             vjo_stream_unlock(p);
         }
     }
     size_t n=call_match_snap(s,out,cap,match,ctx);
     if(n)seen=s->seq;
-    return n;
+    size_t short_n=call_short_poll(out,cap,match,ctx,now);
+    return short_n?short_n:n;
 }
 extern void vjo_hooks_observer_0(void),vjo_hooks_observer_1(void),vjo_hooks_observer_2(void),vjo_hooks_observer_3(void),vjo_hooks_observer_4(void),vjo_hooks_observer_5(void),vjo_hooks_observer_6(void),vjo_hooks_observer_7(void);
 static void (*const observers[SITES])(void)={vjo_hooks_observer_0,vjo_hooks_observer_1,vjo_hooks_observer_2,vjo_hooks_observer_3,vjo_hooks_observer_4,vjo_hooks_observer_5,vjo_hooks_observer_6,vjo_hooks_observer_7};
@@ -379,6 +411,7 @@ int vth_site_open(const char *title){
     size_t len=sceClibStrnlen(m.path,sizeof(m.path));if(len<10||len==sizeof(m.path)||strcmp(m.path+len-9,"eboot.bin")||(m.path[len-10]!='/'&&m.path[len-10]!=':'))return diag_code(0,3);
     uint16_t appv=loaded_version(m.path,title);
     call_events=ve_verified_build(title,appv,t.module_nid);
+    call_short_proof=!strcmp(title,"PCSG00530")&&appv==0x0100u&&t.module_nid==0x846F514Cu;
     /* A missing profile can use CALL, but a selected malformed custom
      * profile or a broker/archive error must not silently bypass validation. */
     int loaded=load_profile(title);
